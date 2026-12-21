@@ -41,8 +41,10 @@ fi
 # the power actions too (the tablet only has volume keys), an Android icon,
 # with quiet=1 the chosen entry's icon on black until the system's own boot
 # screen, default= taking an entry's title, and \EFI\visor\oneshot naming
-# an entry to start once (Android cannot set LoaderEntryOneShot).
-for p in visor-square-card visor-key-ring visor-android-icon visor-boot-logo visor-default-name visor-oneshot-file; do
+# an entry to start once (Android cannot set LoaderEntryOneShot), and
+# Visor's own settings kept in \EFI\visor\state as well (UEFI variables
+# do not survive a restart on this tablet).
+for p in visor-square-card visor-key-ring visor-android-icon visor-boot-logo visor-default-name visor-oneshot-file visor-state-file; do
 	git -C "$src" apply --reverse --check "../../tools/esp/$p.patch" 2>/dev/null ||
 		git -C "$src" apply "../../tools/esp/$p.patch"
 done

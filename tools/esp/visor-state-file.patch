@@ -1,0 +1,107 @@
+diff --git a/src/core/efi_var.c b/src/core/efi_var.c
+index 5e59f88..30bd4b9 100644
+--- a/src/core/efi_var.c
++++ b/src/core/efi_var.c
+@@ -7,6 +7,59 @@ static EFI_GUID visor_var_guid = { 0xb9d4f5a2, 0x7c3e, 0x4f1a,
+ #define VISOR_VAR_ATTRS (EFI_VARIABLE_NON_VOLATILE | \
+                          EFI_VARIABLE_BOOTSERVICE_ACCESS)
+ 
++/*
++ * Visor's own settings (VisorLastEntry, VisorThemeIndex) are UEFI
++ * variables. Firmware without a writable variable store (Qualcomm tablets
++ * running Mu-Silicium) forgets them on every restart, so each one is also
++ * kept as a file \EFI\visor\state\<name> on the boot volume. A variable
++ * is read first; the file is the fallback.
++ */
++#define STATE_DIR L"\\EFI\\visor\\state"
++#define STATE_MAX 512
++
++static EFI_FILE_PROTOCOL* state_open(CHAR16 *name, int create) {
++    EFI_FILE_PROTOCOL *root = efi_boot_volume_root();
++    EFI_FILE_PROTOCOL *dir = NULL, *f = NULL;
++    if (!root) return NULL;
++    UINT64 mode = EFI_FILE_MODE_READ | (create ? EFI_FILE_MODE_WRITE | EFI_FILE_MODE_CREATE : 0);
++    if (EFI_ERROR(root->Open(root, &dir, STATE_DIR, mode,
++            create ? EFI_FILE_DIRECTORY : 0)) || !dir) {
++        root->Close(root);
++        return NULL;
++    }
++    root->Close(root);
++    if (EFI_ERROR(dir->Open(dir, &f, name, mode, 0))) f = NULL;
++    dir->Close(dir);
++    return f;
++}
++
++static UINTN state_read(CHAR16 *name, void *buf, UINTN max) {
++    EFI_FILE_PROTOCOL *f = state_open(name, 0);
++    UINTN n = max;
++    if (!f) return 0;
++    if (EFI_ERROR(f->Read(f, &n, buf))) n = 0;
++    f->Close(f);
++    return n;
++}
++
++static void state_write(CHAR16 *name, void *data, UINTN size) {
++    EFI_FILE_PROTOCOL *f = state_open(name, 1);
++    if (!f) { efi_log(L"WARN: settings file could not be opened"); return; }
++    /* Start from an empty file: a shorter value must not keep old bytes. */
++    if (!EFI_ERROR(f->Delete(f))) {
++        f = state_open(name, 1);
++        if (!f) { efi_log(L"WARN: settings file could not be recreated"); return; }
++    } else {
++        efi_log(L"WARN: settings file could not be replaced");
++        return;
++    }
++    UINTN n = size;
++    if (EFI_ERROR(f->Write(f, &n, data)) || n != size)
++        efi_log(L"WARN: settings file could not be written");
++    f->Flush(f);
++    f->Close(f);
++}
++
+ int efi_secure_boot_enabled(void) {
+     UINT8 sb = 0;
+     UINTN sz = sizeof(sb);
+@@ -35,7 +88,14 @@ CHAR16* efi_get_var_str(CHAR16 *name) {
+     UINTN sz = 0;
+     UINT32 attr;
+     EFI_STATUS s = RT->GetVariable(name, &visor_var_guid, &attr, &sz, NULL);
+-    if (s != EFI_BUFFER_TOO_SMALL || sz == 0) return NULL;
++    if (s != EFI_BUFFER_TOO_SMALL || sz == 0) {
++        CHAR16 *buf = efi_allocate_pool(STATE_MAX + sizeof(CHAR16));
++        if (!buf) return NULL;
++        UINTN n = state_read(name, buf, STATE_MAX);
++        if (n < sizeof(CHAR16)) { efi_free_pool(buf); return NULL; }
++        buf[n / sizeof(CHAR16)] = 0;
++        return buf;
++    }
+     CHAR16 *buf = efi_allocate_pool(sz + sizeof(CHAR16));
+     if (!buf) return NULL;
+     s = RT->GetVariable(name, &visor_var_guid, &attr, &sz, buf);
+@@ -50,6 +110,8 @@ void efi_set_var_str(CHAR16 *name, CHAR16 *val) {
+     while (val[len]) len++;
+     RT->SetVariable(name, &visor_var_guid, VISOR_VAR_ATTRS,
+                     (len + 1) * sizeof(CHAR16), val);
++    if ((len + 1) * sizeof(CHAR16) <= STATE_MAX)
++        state_write(name, val, (len + 1) * sizeof(CHAR16));
+ }
+ 
+ int efi_get_var_u32(CHAR16 *name, UINT32 *out) {
+@@ -57,13 +119,16 @@ int efi_get_var_u32(CHAR16 *name, UINT32 *out) {
+     UINTN sz = sizeof(v);
+     UINT32 attr;
+     EFI_STATUS s = RT->GetVariable(name, &visor_var_guid, &attr, &sz, &v);
+-    if (EFI_ERROR(s) || sz != sizeof(v)) return 0;
++    if (EFI_ERROR(s) || sz != sizeof(v)) {
++        if (state_read(name, &v, sizeof(v)) != sizeof(v)) return 0;
++    }
+     *out = v;
+     return 1;
+ }
+ 
+ void efi_set_var_u32(CHAR16 *name, UINT32 val) {
+     RT->SetVariable(name, &visor_var_guid, VISOR_VAR_ATTRS, sizeof(val), &val);
++    state_write(name, &val, sizeof(val));
+ }
+ 
+ static EFI_GUID loader_var_guid = { 0x4a67b082, 0x0a4c, 0x41cf,
