@@ -1,0 +1,77 @@
+#!/bin/sh
+# SPDX-License-Identifier: BSD-2-Clause-Patent
+#
+# Start a Visor entry once, on the next boot only:
+#
+#   sh visor-next TITLE [--reboot]     e.g. sh visor-next "Fedora" --reboot
+#   sh visor-next --cancel
+#   sh visor-next --list
+#
+# Writes TITLE to \EFI\visor\oneshot on the ESP. Visor deletes the file and
+# starts that entry with no menu; after that the default entry is back.
+# TITLE is the entry's title as Visor shows it, or its Boot Loader Spec id.
+#
+# Runs as root on Android (with root, e.g. KernelSU), in a recovery, or on
+# Linux. Finds the ESP by its partition name, "esp". Needs no awk.
+
+die() { echo "visor-next: $*" >&2; exit 1; }
+
+[ "$(id -u)" = 0 ] || die "run as root"
+[ $# -ge 1 ] || { sed -n '4,15s/^# \{0,1\}//p' "$0"; exit 2; }
+
+dev=
+for d in /dev/block/by-name/esp /dev/disk/by-partlabel/esp; do
+	[ -e "$d" ] && { dev=$d; break; }
+done
+[ -n "$dev" ] || die "no partition named esp: is the UEFI installed?"
+
+# An ESP already mounted (Linux /boot/efi) is used where it is.
+mnt=
+real=$(readlink -f "$dev")
+while read -r m_dev m_dir m_type m_rest; do
+	[ "$m_type" = vfat ] || continue
+	[ "$m_dev" = "$dev" ] || [ "$m_dev" = "$real" ] || continue
+	mnt=$m_dir
+	break
+done < /proc/mounts
+own=0
+if [ -z "$mnt" ]; then
+	mnt=${TMPDIR:-/tmp}/visor-next.$$
+	[ -d /data/local/tmp ] && mnt=/data/local/tmp/visor-next.$$
+	mkdir -p "$mnt" || die "cannot make $mnt"
+	mount -t vfat -o rw "$dev" "$mnt" || { rmdir "$mnt"; die "cannot mount $dev"; }
+	own=1
+fi
+done_() {
+	sync
+	if [ "$own" = 1 ]; then umount "$mnt" && rmdir "$mnt"; fi
+}
+
+[ -d "$mnt/EFI/visor" ] || { done_; die "Visor is not on the ESP"; }
+f=$mnt/EFI/visor/oneshot
+
+case "$1" in
+--cancel)
+	rm -f "$f"
+	done_
+	echo "Next boot: as usual."
+	exit 0 ;;
+--list)
+	for e in "$mnt"/loader/entries/*.conf; do
+		[ -f "$e" ] && sed -n 's/^title[[:space:]]\{1,\}//p' "$e" | head -n 1
+	done
+	for e in "$mnt"/EFI/Linux/*.efi; do
+		[ -f "$e" ] && basename "$e"
+	done
+	[ -f "$mnt/EFI/Microsoft/Boot/bootmgfw.efi" ] && echo "Windows Boot Manager"
+	done_
+	exit 0 ;;
+esac
+
+printf '%s\n' "$1" > "$f.new" && mv "$f.new" "$f" || { rm -f "$f.new"; done_; die "cannot write $f"; }
+done_
+echo "Next boot: $1 (once)."
+if [ "${2:-}" = --reboot ]; then
+	sync
+	reboot
+fi

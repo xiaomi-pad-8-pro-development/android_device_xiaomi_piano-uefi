@@ -1,0 +1,99 @@
+diff --git a/src/boot/loader_iface.c b/src/boot/loader_iface.c
+index b2b7b9b..2806fb0 100644
+--- a/src/boot/loader_iface.c
++++ b/src/boot/loader_iface.c
+@@ -220,6 +220,60 @@ void loader_export_entries(boot_entry_t *entries) {
+     efi_free_pool(buf);
+ }
+ 
++/*
++ * \EFI\visor\oneshot: a file holding an entry's title (or its Boot Loader
++ * Spec id) starts that entry once, like LoaderEntryOneShot, for systems
++ * that cannot set UEFI variables, such as Android writing to the ESP. The
++ * file is deleted before the entry starts, so the next boot is normal.
++ */
++#define ONESHOT_FILE L"\\EFI\\visor\\oneshot"
++
++static CHAR16* oneshot_file_take(void) {
++    EFI_FILE_PROTOCOL *root = efi_boot_volume_root();
++    EFI_FILE_PROTOCOL *f = NULL;
++    CHAR16 *want = NULL;
++    UINT8 raw[256];
++    UINTN n = sizeof(raw) - 1;
++
++    if (!root) return NULL;
++    if (EFI_ERROR(root->Open(root, &f, ONESHOT_FILE,
++            EFI_FILE_MODE_READ | EFI_FILE_MODE_WRITE, 0)) || !f) {
++        root->Close(root);
++        return NULL;
++    }
++    if (EFI_ERROR(f->Read(f, &n, raw))) n = 0;
++    /* Delete first: a title that fails to start must not loop. */
++    if (EFI_ERROR(f->Delete(f))) {
++        efi_log(L"WARN: oneshot file could not be deleted - ignored");
++        root->Close(root);
++        return NULL;
++    }
++    root->Close(root);
++
++    /* ASCII title; stop at the first line end, drop trailing blanks. */
++    while (n && (raw[n - 1] == '\n' || raw[n - 1] == '\r' ||
++                 raw[n - 1] == ' ' || raw[n - 1] == '\t'))
++        n--;
++    for (UINTN i = 0; i < n; i++)
++        if (raw[i] == '\n' || raw[i] == '\r') { n = i; break; }
++    if (!n) return NULL;
++    want = efi_allocate_pool((n + 1) * sizeof(CHAR16));
++    if (!want) return NULL;
++    for (UINTN i = 0; i < n; i++) want[i] = raw[i];
++    want[n] = 0;
++    return want;
++}
++
++static boot_entry_t* entry_by_name(boot_entry_t *entries, CHAR16 *want, UINTN *idx_out) {
++    UINTN i = 0;
++    for (boot_entry_t *e = entries; e; e = e->next, i++)
++        if (e->name && efi_strcmp(e->name, want) == 0) {
++            if (idx_out) *idx_out = i;
++            return e;
++        }
++    return entry_by_id(entries, want, idx_out);
++}
++
+ UINTN loader_apply_overrides(config_t *config, boot_entry_t *entries,
+                              UINTN entry_count, INTN *timeout_io) {
+     UINTN pick = (UINTN)-1;
+@@ -285,6 +339,19 @@ UINTN loader_apply_overrides(config_t *config, boot_entry_t *entries,
+         efi_unset_loader_var(L"LoaderEntryOneShot", 1);
+     }
+ 
++    CHAR16 *file_one = oneshot_file_take();
++    if (file_one) {
++        UINTN idx;
++        if (entry_by_name(entries, file_one, &idx)) {
++            pick = idx;
++            if (config) config->autoboot = 1;
++            efi_log(L"loader: oneshot file selected an entry for this boot");
++        } else {
++            efi_log(L"WARN: oneshot file names an unknown entry - ignored");
++        }
++        efi_free_pool(file_one);
++    }
++
+     return pick;
+ }
+ 
+diff --git a/src/core/main.c b/src/core/main.c
+index 1c4da81..eb7a140 100644
+--- a/src/core/main.c
++++ b/src/core/main.c
+@@ -332,7 +332,8 @@ EFI_STATUS efi_main(EFI_HANDLE image_handle, EFI_SYSTEM_TABLE *system_table) {
+         gui_set_font(name);
+     }
+ 
+-    if (config.default_name) {
++    /* A one-shot pick (LoaderEntryOneShot or the oneshot file) wins. */
++    if (config.default_name && loader_pick == (UINTN)-1) {
+         UINTN i = 0;
+         for (boot_entry_t *e = gui.entries; e; e = e->next, i++)
+             if (e->name && efi_strcmp(e->name, config.default_name) == 0) {
