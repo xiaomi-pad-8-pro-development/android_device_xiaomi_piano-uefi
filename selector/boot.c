@@ -7,7 +7,8 @@
  *   volume down    restart into fastboot
  *   volume up      restart into recovery
  *
- * A boot into recovery goes straight to the kernel.
+ * The keys count if pressed within 1.5 s of the selector starting. A boot
+ * into recovery, or for charging while off, goes straight to the kernel.
  *
  * Runs with the MMU and caches off, at EL1, on ABL's state.
  */
@@ -109,26 +110,66 @@ static void fb_clean(void)
 
 /*
  * A restart into recovery loads this same boot image; ABL then says so in
- * the command line in its device tree. Look for it anywhere in the blob:
- * the string only appears in /chosen's bootargs.
+ * the command line in its device tree, as does a start for charging while
+ * off. Look for the whole word anywhere in the blob: it only appears in
+ * /chosen's bootargs.
  */
-static int recovery_boot(const u8 *fdt)
+static int is_space(u8 c)
 {
-	static const char want[] = "bootmonitor.bootmode=recovery";
-	u32 size;
+	return c == 0 || c == ' ' || c == '\t' || c == '\n';
+}
+
+static int bootmode_is(const u8 *fdt, const char *mode)
+{
+	static const char key[] = "bootmonitor.bootmode=";
+	u32 size, klen = sizeof(key) - 1, mlen = 0;
 
 	if (fdt[0] != 0xD0 || fdt[1] != 0x0D || fdt[2] != 0xFE || fdt[3] != 0xED)
 		return 0;
 	size = (u32)fdt[4] << 24 | (u32)fdt[5] << 16 | (u32)fdt[6] << 8 | fdt[7];
-	for (u32 i = 0; i + sizeof(want) - 1 <= size; i++) {
+	while (mode[mlen])
+		mlen++;
+	for (u32 i = 0; i + klen + mlen < size; i++) {
 		u32 n = 0;
 
-		while (n < sizeof(want) - 1 && fdt[i + n] == (u8)want[n])
+		if (i && !is_space(fdt[i - 1]))
+			continue;
+		while (n < klen && fdt[i + n] == (u8)key[n])
 			n++;
-		if (n == sizeof(want) - 1)
+		if (n < klen)
+			continue;
+		while (n < klen + mlen && fdt[i + n] == (u8)mode[n - klen])
+			n++;
+		if (n == klen + mlen && is_space(fdt[i + n]))
 			return 1;
 	}
 	return 0;
+}
+
+/*
+ * Watch the volume keys for a while, so a press that comes a little late
+ * still counts. Returns the first volume key seen, or 0.
+ */
+#define KEY_WINDOW_MS	1500
+#define KEY_POLL_MS	20
+
+static u32 keys_wait(const struct keys *k)
+{
+	u64 freq = timer_freq(), start = timer_ticks();
+	u64 window = freq / 1000 * KEY_WINDOW_MS;
+	u64 poll = freq / 1000 * KEY_POLL_MS;
+
+	if (!k->ok || !poll)
+		return keys_read(k) & (KEY_UP | KEY_DOWN);
+	for (;;) {
+		u32 held = keys_read(k) & (KEY_UP | KEY_DOWN);
+		u64 t = timer_ticks();
+
+		if (held || t - start >= window)
+			return held;
+		while (timer_ticks() - t < poll)
+			;
+	}
 }
 
 /* Returns 0 to boot Android, 1 to start UEFI. */
@@ -141,13 +182,25 @@ int piano_boot(void *fdt, const struct piano_meta *meta, u64 base)
 		return 0;
 
 	keys_init(&k);
-	held = keys_read(&k);
+
+	/*
+	 * Recovery and charging while off go straight to the kernel, with no
+	 * wait. Volume down still means fastboot; volume up is ignored, as a
+	 * restart into recovery from recovery would only come back here.
+	 */
+	if (bootmode_is(fdt, "recovery") || bootmode_is(fdt, "poweroff_cg")) {
+		if (keys_read(&k) & KEY_DOWN)
+			restart(REASON_BOOTLOADER);
+		return 0;
+	}
+
+	/* Without UEFI there is nothing to wait for: one look at the keys. */
+	held = meta->uefi_offset ? keys_wait(&k) : keys_read(&k);
 	if (held & KEY_DOWN)
 		restart(REASON_BOOTLOADER);
 	if (held & KEY_UP)
 		restart(REASON_RECOVERY);
-
-	if (!meta->uefi_offset || recovery_boot(fdt))
+	if (!meta->uefi_offset)
 		return 0;
 	fb_clean();
 	android_handoff(fdt, meta, base);
