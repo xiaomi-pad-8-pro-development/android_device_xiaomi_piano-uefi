@@ -1,10 +1,10 @@
-// SPDX-License-Identifier: GPL-2.0-only
+/* SPDX-License-Identifier: BSD-2-Clause-Patent */
 /*
  * Read the power and volume keys before Linux, through the SPMI PMIC
- * arbiter's observer channel (layout from Linux drivers/spmi/spmi-pmic-arb.c,
- * arbiter v7). Keys only need one-byte reads. The single PMIC write is the
- * restart reason, done just before a reset. No interrupt, clock or arbiter
- * setup is done.
+ * arbiter's observer channel (arbiter v7; register offsets as documented
+ * by Linux drivers/spmi/spmi-pmic-arb.c, no code taken from it). Keys only
+ * need one-byte reads. The single PMIC write is the restart reason, done
+ * just before a reset. No interrupt, clock or arbiter setup is done.
  */
 #include "selector.h"
 

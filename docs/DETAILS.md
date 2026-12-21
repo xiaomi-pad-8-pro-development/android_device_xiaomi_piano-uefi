@@ -159,9 +159,10 @@ with `boot` runs, the service pauses.
 
 ## License
 
-Our code is BSD-2-Clause-Patent, except `selector/keys.c`, which is
-GPL-2.0-only because its register layout follows Linux's SPMI PMIC arbiter
-driver. The Qualcomm drivers in `uefi/Binaries/piano` are proprietary files
+Our code is BSD-2-Clause-Patent. `selector/keys.c` uses the SPMI PMIC
+arbiter's register offsets as Linux documents them, without code from
+Linux. The ext4 and btrfs drivers put on the ESP are rEFInd's (GPL). The
+Qualcomm drivers in `uefi/Binaries/piano` are proprietary files
 from the device's own stock firmware, included so the image can be built.
 
 ## pianoPkg
