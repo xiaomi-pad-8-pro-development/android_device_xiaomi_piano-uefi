@@ -6,9 +6,22 @@ RECLAIM_MAP=
 RECLAIM_OPTIONS=
 RECLAIM_UNMOUNTED=0
 
+# data_mount FIELD: the device (1) or options (4) of an f2fs /data, or
+# just success when FIELD is empty and anything is mounted on /data.
+data_mount() {
+    while read -r d_dev d_dir d_type d_opts d_rest; do
+        [ "$d_dir" = /data ] || continue
+        [ -z "$1" ] && return 0
+        [ "$d_type" = f2fs ] || continue
+        if [ "$1" = 1 ]; then echo "$d_dev"; else echo "$d_opts"; fi
+        return 0
+    done < /proc/mounts
+    return 1
+}
+
 reclaim_restore() {
     if [ "$RECLAIM_UNMOUNTED" = 1 ]; then
-        if awk '$2 == "/data" {found=1} END {exit !found}' /proc/mounts; then
+        if data_mount; then
             RECLAIM_UNMOUNTED=0
             return 0
         fi
@@ -29,14 +42,23 @@ reclaim_prepare() {
     RESIZE=$(command -v resize.f2fs) || abort "Recovery lacks resize.f2fs"
     case "$FSCK:$RESIZE" in *'/data/'*|*'/sdcard/'*) abort "F2FS tools must remain available after unmounting data" ;; esac
     if [ "$reclaim_state" = grow-pending ]; then
-        RECLAIM_MAP=$(awk '$2 == "/data" && $3 == "f2fs" {print $1; exit}' /proc/mounts)
-        RECLAIM_OPTIONS=$(awk '$2 == "/data" && $3 == "f2fs" {print $4; exit}' /proc/mounts)
+        RECLAIM_MAP=$(data_mount 1)
+        RECLAIM_OPTIONS=$(data_mount 4)
         [ -n "$RECLAIM_MAP" ] || abort "Decrypt and mount data in recovery, then run this ZIP again"
         # No receipt, ZIP, log or executable is read from data while unmounted.
         sync
         trap reclaim_restore 0
         RECLAIM_UNMOUNTED=1
-        awk '$2 ~ /^\/data(\/|$)/ || $2 ~ /^\/sdcard(\/|$)/ {print $2}' /proc/mounts | sort -r > "$TMP/data-mounts"
+        # Deepest first: later mounts sit on earlier ones, so unmount in
+        # reverse order of /proc/mounts.
+        points=
+        while read -r d_dev d_dir d_rest; do
+            case "$d_dir" in
+            /data|/data/*|/sdcard|/sdcard/*) points="$d_dir
+$points" ;;
+            esac
+        done < /proc/mounts
+        printf '%s' "$points" > "$TMP/data-mounts"
         while IFS= read -r point; do
             umount "$point" || abort "Cannot unmount $point. Disable MTP and retry in recovery; no lazy unmount is permitted."
         done < "$TMP/data-mounts"

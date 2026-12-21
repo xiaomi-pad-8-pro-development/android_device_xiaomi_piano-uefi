@@ -22,6 +22,28 @@ ui_print() {
 	echo "ui_print" > /proc/self/fd/$OUTFD
 }
 
+# No awk: some recoveries (Skyward) have no awk until a system is mounted.
+# mount_of DEV FSTYPE: where DEV is mounted with FSTYPE, from /proc/mounts.
+mount_of() {
+	while read -r m_dev m_dir m_type m_rest; do
+		[ "$m_dev" = "$1" ] && [ "$m_type" = "$2" ] && { echo "$m_dir"; return 0; }
+	done < /proc/mounts
+	return 1
+}
+
+# field N WORDS...: the Nth word.
+field() {
+	shift "$1"
+	echo "$1"
+}
+
+# free_kb DIR: free KiB, from the last line of df, which a long device name
+# can wrap onto a line of its own (then size, used, free come first).
+free_kb() {
+	set -- $(df -k "$1" | tail -n 1)
+	if [ $# -ge 6 ]; then echo "$4"; else echo "$3"; fi
+}
+
 abort() {
 	ui_print "Error: $1"
 	if [ "$ESP_UPDATING" = 1 ] && [ -f "$ESP_BACKUP" ]; then
@@ -98,7 +120,7 @@ if [ "$mode" = install ]; then
     else
         espdev=/dev/block/sda$idx
         [ -b "$espdev" ] || abort "ESP node unavailable: reboot recovery and retry"
-        ESP_MOUNT=$(awk -v dev="$espdev" '$1 == dev && $3 == "vfat" {print $2; exit}' /proc/mounts)
+        ESP_MOUNT=$(mount_of "$espdev" vfat)
         if [ -z "$ESP_MOUNT" ]; then
             ESP_MOUNT=$TMP/esp-mount
             mkdir -p "$ESP_MOUNT"
@@ -109,8 +131,9 @@ if [ "$mode" = install ]; then
         mkdir -p "$BACKUP_DIR" || abort "ESP backup storage unavailable"
         ESP_BACKUP=$BACKUP_DIR/esp-before.tar
         tar -cf "$ESP_BACKUP" -C "$ESP_MOUNT" . || abort "cannot back up ESP"
-        need_kb=$(du -sk $TMP/esp | awk '{print $1}')
-        free_kb=$(df -k "$ESP_MOUNT" | tail -n 1 | awk '{print $4}')
+        need_kb=$(field 1 $(du -sk $TMP/esp))
+        free_kb=$(free_kb "$ESP_MOUNT")
+        case "$need_kb" in ''|*[!0-9]*) abort "cannot measure Visor's size" ;; esac
         case "$free_kb" in ''|*[!0-9]*) abort "cannot determine ESP free space" ;; esac
         [ "$free_kb" -ge "$need_kb" ] || abort "not enough free ESP space"
         ESP_UPDATING=1
