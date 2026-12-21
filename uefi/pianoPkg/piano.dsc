@@ -165,6 +165,11 @@
 !endif
 
   #
+  # Non-volatile UEFI variables kept in files on the ESP
+  #
+  pianoPkg/Drivers/PianoVarFileDxe/PianoVarFileDxe.inf
+
+  #
   # Android from Visor without a restart; copied to the ESP by make-esp.sh
   #
   pianoPkg/Application/AndroidBoot/AndroidBoot.inf

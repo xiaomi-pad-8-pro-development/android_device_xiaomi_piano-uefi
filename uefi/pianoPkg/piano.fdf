@@ -107,6 +107,9 @@ READ_LOCK_STATUS   = TRUE
   # RAM Manager
   INF SiliciumPkg/Drivers/RamManagerDxe/RamManagerDxe.inf
 
+  # Non-volatile UEFI variables kept in files on the ESP
+  INF pianoPkg/Drivers/PianoVarFileDxe/PianoVarFileDxe.inf
+
   # SmBios
   INF MdeModulePkg/Universal/SmbiosDxe/SmbiosDxe.inf
   INF SiliciumPkg/Drivers/SmBiosTableDxe/SmBiosTableDxe.inf
