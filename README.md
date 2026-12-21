@@ -32,13 +32,22 @@ back while it still holds the Android installed; otherwise it rebuilds a
 plain boot image from the patched one.
 
 A ROM update writes a plain boot image and so takes the UEFI out of the
-updated slot. Our EvoX puts it back by itself on the first start after the
-update (`piano-inject --keep`, from the other slot); Skyward does it after it
-flashes a ROM. Elsewhere, flash the installer again.
+updated slot. Our recoveries (TWRP, YARP, OrangeFox, Skyward) put it back
+right after they flash a ROM zip, from the other slot. Elsewhere, flash the
+installer again.
 
 To start another system once, on the next boot only, write its title to
 `\EFI\visor\oneshot` on the ESP: `sh tools/visor-next "Fedora" --reboot`
 as root on Android, Linux or in recovery. Visor deletes the file and starts
 that entry without the menu; the boot after is as usual.
+
+UEFI variables do not survive a restart on this tablet, so Visor also keeps
+its own settings (the entry booted last, the theme in `cycle` mode) as files
+in `\EFI\visor\state`. With `remember_last=1` (the default here) it starts
+with the system booted last time.
+
+Between the Mi logo and Visor the screen stays dark: the Mu-Silicium logo
+and its "[Volume Up] Boot Manager" line are left out
+(`uefi/patches/quiet-boot.patch`).
 
 Details: [docs/DETAILS.md](docs/DETAILS.md)
