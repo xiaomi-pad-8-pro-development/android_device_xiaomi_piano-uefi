@@ -242,14 +242,16 @@ STATIC BOOLEAN                          mLogWrapped;
 STATIC EFI_TEXT_STRING                  mOrigOutputString;
 
 STATIC
-EFI_STATUS
-EFIAPI
-LogOutputString (
-  IN EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL  *This,
-  IN CHAR16                           *String
+VOID
+LogAppend (
+  IN CONST CHAR16  *String
   )
 {
-  CHAR16  *Char;
+  CONST CHAR16  *Char;
+
+  if (mLog == NULL) {
+    return;
+  }
 
   for (Char = String; *Char != L'\0'; Char++) {
     if ((*Char == L'\r') || (*Char > 0x7E)) {
@@ -262,8 +264,35 @@ LogOutputString (
       mLogWrapped = TRUE;
     }
   }
+}
 
+STATIC
+EFI_STATUS
+EFIAPI
+LogOutputString (
+  IN EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL  *This,
+  IN CHAR16                           *String
+  )
+{
+  LogAppend (String);
   return mOrigOutputString (This, String);
+}
+
+// For "oem log" only: the screen stays clear for Visor.
+STATIC
+VOID
+LogQuiet (
+  IN CONST CHAR16  *Format,
+  ...
+  )
+{
+  VA_LIST  Marker;
+  CHAR16   Line[96];
+
+  VA_START (Marker, Format);
+  UnicodeVSPrint (Line, sizeof (Line), Format, Marker);
+  VA_END (Marker);
+  LogAppend (Line);
 }
 
 STATIC
@@ -746,10 +775,10 @@ PianoFastbootStart (
   }
 
   if (EFI_ERROR (Status)) {
-    Print (L"fastboot: not started (%r)\n", Status);
+    LogQuiet (L"fastboot: not started (%r)\n", Status);
     return;
   }
 
   gBS->CreateEventEx (EVT_NOTIFY_SIGNAL, TPL_NOTIFY, FbExitBootServices, NULL, &gEfiEventExitBootServicesGuid, &mExitEvent);
-  Print (L"fastboot: ready as piano-uefi\n");
+  LogQuiet (L"fastboot: ready as piano-uefi\n");
 }
