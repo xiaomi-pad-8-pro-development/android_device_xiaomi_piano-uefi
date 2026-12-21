@@ -83,6 +83,7 @@ case "$1" in
 --hide|--show)
 	[ -n "${2:-}" ] || { done_; die "$1 needs a title"; }
 	if [ "$1" = --hide ]; then
+		[ "$2" != Android ] || { done_; die "Android stays in the menu"; }
 		names_edit hide "$2" "hide=$2"; echo "Hidden: $2"
 	else
 		names_edit hide "$2"; echo "Shown: $2"

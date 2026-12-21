@@ -31,6 +31,7 @@ chk "rename again replaces" '[ "$(grep -c "^rename=" "$conf")" = 1 ] && grep -qx
 v --hide "Fedora" >/dev/null
 v --rename "Fedora 41 [x]*" >/dev/null
 chk "undo rename keeps other lines" '! grep -q "^rename=" "$conf" && grep -qx "hide=Fedora" "$conf"'
+chk "Android cannot be hidden" '! v --hide Android 2>/dev/null && ! grep -qx "hide=Android" "$conf"'
 chk "a title with => is refused" '! v --rename "a=>b" c 2>/dev/null'
 chk "--names lists the rules" '[ "$(v --names)" = "$(printf "hide=Old Thing\nhide=Fedora")" ]'
 chk "rest of boot.conf unchanged" '[ "$(grep -v -e "^hide=" -e "^rename=" "$conf")" = "$(grep -v -e "^hide=" -e "^rename=" tools/esp/boot.conf)" ]'
