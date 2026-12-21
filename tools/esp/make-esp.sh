@@ -45,9 +45,12 @@ fi
 # Visor's own settings kept in \EFI\visor\state as well (UEFI variables
 # do not survive a restart on this tablet), and hide= / rename= for found
 # entries.
+# Start from the pinned commit each run: the patches touch the same lines,
+# so one already applied cannot be told apart by a reverse check.
+git -C "$src" reset -q --hard "$VISOR_COMMIT"
+git -C "$src" clean -fdq -e gnu-efi-src
 for p in visor-square-card visor-key-ring visor-android-icon visor-boot-logo visor-default-name visor-oneshot-file visor-state-file visor-hide-rename; do
-	git -C "$src" apply --reverse --check "../../tools/esp/$p.patch" 2>/dev/null ||
-		git -C "$src" apply "../../tools/esp/$p.patch"
+	git -C "$src" apply "../../tools/esp/$p.patch"
 done
 
 if [ ! -d deps/refind-bin-0.14.2 ]; then
