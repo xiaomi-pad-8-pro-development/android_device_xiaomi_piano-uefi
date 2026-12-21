@@ -45,6 +45,22 @@ static void header(unsigned char *h, uint64_t lba, uint64_t other) {
     uint32_t saved=le32(h+16); put32(h+16,0);
     require(crc(h,92)==saved,"GPT header checksum mismatch"); put32(h+16,saved);
 }
+/*
+ * Right after a ROM flash switches slots, the bootloader has updated only
+ * the primary GPT: the A/B flags in each entry's attribute field differ
+ * from the backup copy until Android first boots. Inspection and ESP
+ * creation accept that one difference and go by the primary table
+ * (creation writes it to both copies, as the next boot would). Reclaim
+ * stays strict: it compares against the GPT it recorded.
+ */
+static int attr_drift_ok;
+static int differ_in_attrs_only(const unsigned char *a, const unsigned char *b, uint32_t count) {
+    for(uint32_t i=0;i<count;i++) {
+        const unsigned char *x=a+i*128, *y=b+i*128;
+        if(memcmp(x,y,48) || memcmp(x+56,y+56,72)) return 0;
+    }
+    return 1;
+}
 static void load_gpt(int fd, struct gpt *g, int offline) {
     memset(g,0,sizeof(*g));
     if(offline) {
@@ -65,11 +81,18 @@ static void load_gpt(int fd, struct gpt *g, int offline) {
             le64(g->secondary+72)+(g->length+4095)/4096<=end &&
             le64(g->primary+40)<=le64(g->primary+48),"Invalid GPT bounds");
     require(!memcmp(g->primary+40,g->secondary+40,32) &&
-            !memcmp(g->primary+80,g->secondary+80,12),"GPT copies disagree");
+            !memcmp(g->primary+80,g->secondary+80,8),"GPT copies disagree");
     unsigned char copy[32768];
     read_at(fd,g->entries,g->length,8192);
     read_at(fd,copy,g->length,le64(g->secondary+72)*4096);
-    require(!memcmp(copy,g->entries,g->length) && crc(copy,g->length)==le32(g->primary+88),"GPT table checksum mismatch");
+    require(crc(g->entries,g->length)==le32(g->primary+88) &&
+            crc(copy,g->length)==le32(g->secondary+88),"GPT table checksum mismatch");
+    if(memcmp(copy,g->entries,g->length)) {
+        require(attr_drift_ok && differ_in_attrs_only(g->entries,copy,g->count),"GPT copies disagree");
+        fprintf(stderr,"GPT backup copy has older A/B flags; using the primary copy\n");
+    } else {
+        require(!memcmp(g->primary+88,g->secondary+88,4),"GPT copies disagree");
+    }
     for(unsigned i=0;i<g->count;i++) {
         unsigned char *e=g->entries+i*128; if(empty(e)) continue;
         uint64_t a=le64(e+32), b=le64(e+40);
@@ -249,6 +272,7 @@ int main(int argc, char **argv) {
     require(!create || !strcmp(argv[2],"/dev/block/sda"),"Writes only permitted on piano UFS sda");
     int fd=open(argv[2],(create?O_RDWR:O_RDONLY)|O_CLOEXEC);
     require(fd>=0,"Cannot open disk"); struct gpt old, next, check;
+    attr_drift_ok=1;
     load_gpt(fd,&old,offline); int idx=find_esp(&old);
     if(idx>=0) { printf("%d\n",idx+1); close(fd); return 0; }
     if(!create) { puts("0"); close(fd); return 0; }

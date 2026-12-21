@@ -80,6 +80,37 @@ class GPTTests(unittest.TestCase):
             f.write(b'!')
         self.assertNotEqual(self.inspect([(1, ESP, 6, 2042, 'esp')], corrupt).returncode, 0)
 
+    @staticmethod
+    def primary_changed(at, data):
+        """Change the primary table only, re-sealing its header, as the
+        bootloader does when it switches slots before Android boots."""
+        def mutate(f):
+            f.seek(8192)
+            table = bytearray(f.read(8192))
+            table[at:at + len(data)] = data
+            f.seek(8192)
+            f.write(table)
+            f.seek(4096)
+            h = bytearray(f.read(92))
+            struct.pack_into('<I', h, 88, zlib.crc32(table))
+            struct.pack_into('<I', h, 16, 0)
+            struct.pack_into('<I', h, 16, zlib.crc32(h))
+            f.seek(4096)
+            f.write(h)
+        return mutate
+
+    def test_primary_ab_flags_newer(self):
+        entries = [(1, b'X'*16, 6, 1000, 'boot_a'), (2, ESP, 1001, 2042, 'esp')]
+        r = self.inspect(entries, self.primary_changed(48 + 6, b'\x5f'))
+        self.assertEqual((r.returncode, r.stdout), (0, '2\n'), r.stderr)
+        self.assertIn('older A/B flags', r.stderr)
+
+    def test_primary_other_field_differs(self):
+        entries = [(1, b'X'*16, 6, 1000, 'boot_a'), (2, ESP, 1001, 2042, 'esp')]
+        r = self.inspect(entries, self.primary_changed(56, b'B'))
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn('disagree', r.stderr)
+
     def test_write_refuses_regular_file(self):
         r = subprocess.run(['/tmp/piano-esp-test', 'create', '/tmp/disk', '/tmp/backup', '/tmp/esp.img', '--execute'], capture_output=True)
         self.assertNotEqual(r.returncode, 0)
