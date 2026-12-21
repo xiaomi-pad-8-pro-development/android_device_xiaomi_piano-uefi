@@ -50,6 +50,10 @@ jobs:
             $(ls "${walls[@]}" 2>/dev/null)
           ls -l dist
 
+      - name: Tests
+        # Everything that runs without a tablet, the ZIPs above included.
+        run: sh tools/test-all.sh
+
       - uses: actions/upload-artifact@v4
         with:
           name: piano-uefi
