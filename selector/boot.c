@@ -8,7 +8,9 @@
  *   volume up      restart into recovery
  *
  * The keys count if pressed within 1.5 s of the selector starting. A boot
- * into recovery, or for charging while off, goes straight to the kernel.
+ * into recovery, or for charging while off, goes straight to the kernel;
+ * so does a start by a charger after Linux or Windows shut down, which
+ * becomes Android's charging screen (charger.c).
  *
  * Runs with the MMU and caches off, at EL1, on ABL's state.
  */
@@ -92,20 +94,30 @@ static void android_handoff(void *fdt, const struct piano_meta *meta, u64 base)
 #define FB_BYTES	0x02B00000UL
 
 /*
- * ABL leaves splash lines in the data cache. Clean and invalidate them
- * before UEFI takes the display, or a late eviction writes ABL's stale
- * pixels over what UEFI and then Android put there, and Android started
- * from Visor crashes. dc civac works by address with the MMU off.
+ * Clean and invalidate the data cache over [p, p + len). With the MMU off
+ * our writes go straight to memory, but lines ABL left dirty could later
+ * be written back over them. dc civac works by address with the MMU off.
  */
-static void fb_clean(void)
+void cache_clean(void *p, u64 len)
 {
-	u64 ctr, line;
+	u64 ctr, line, a, end = (u64)p + len;
 
 	__asm__ volatile("mrs %0, ctr_el0" : "=r"(ctr));
 	line = 4UL << ((ctr >> 16) & 0xF);	/* DminLine */
-	for (u64 a = FB_BASE; a < FB_BASE + FB_BYTES; a += line)
+	for (a = (u64)p & ~(line - 1); a < end; a += line)
 		__asm__ volatile("dc civac, %0" : : "r"(a) : "memory");
 	__asm__ volatile("dsb sy" ::: "memory");
+}
+
+/*
+ * ABL leaves splash lines in the data cache. Clean and invalidate them
+ * before UEFI takes the display, or a late eviction writes ABL's stale
+ * pixels over what UEFI and then Android put there, and Android started
+ * from Visor crashes.
+ */
+static void fb_clean(void)
+{
+	cache_clean((void *)FB_BASE, FB_BYTES);
 }
 
 /*
@@ -172,6 +184,18 @@ static u32 keys_wait(const struct keys *k)
 	}
 }
 
+/* Bytes of this boot image in memory from base: kernel, selector, UEFI, ESP. */
+static u64 image_end(const struct piano_meta *meta)
+{
+	u64 end = meta->image_size;
+
+	if (meta->uefi_offset + meta->uefi_size > end)
+		end = meta->uefi_offset + meta->uefi_size;
+	if (meta->esp_offset + meta->esp_size > end)
+		end = meta->esp_offset + meta->esp_size;
+	return end;
+}
+
 /* Returns 0 to boot Android, 1 to start UEFI. */
 int piano_boot(void *fdt, const struct piano_meta *meta, u64 base)
 {
@@ -192,6 +216,25 @@ int piano_boot(void *fdt, const struct piano_meta *meta, u64 base)
 		if (keys_read(&k) & KEY_DOWN)
 			restart(REASON_BOOTLOADER);
 		return 0;
+	}
+
+	/*
+	 * Woken from off by a charger after Linux or Windows shut down:
+	 * Android's charging screen, as after Android's own shutdown. A held
+	 * volume key still wins; see charger.c.
+	 */
+	if (meta->uefi_offset) {
+		struct chosen c;
+
+		if (chosen_read(fdt, &c) && charger_woke(&c)) {
+			held = keys_read(&k);
+			if (held & KEY_DOWN)
+				restart(REASON_BOOTLOADER);
+			if (held & KEY_UP)
+				restart(REASON_RECOVERY);
+			if (charger_mode(fdt, &c, base, image_end(meta)))
+				return 0;
+		}
 	}
 
 	/* Without UEFI there is nothing to wait for: one look at the keys. */
