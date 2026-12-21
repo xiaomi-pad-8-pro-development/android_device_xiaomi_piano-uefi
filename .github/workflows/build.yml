@@ -10,7 +10,7 @@ on:
         description: 'Wallpaper image link (empty = files in tools/esp/wallpapers)'
         required: false
   push:
-    branches: [seventeen]
+    branches: [main]
     paths: ['uefi/**', 'selector/**', 'tools/**', '.github/workflows/build.yml']
 
 jobs:
