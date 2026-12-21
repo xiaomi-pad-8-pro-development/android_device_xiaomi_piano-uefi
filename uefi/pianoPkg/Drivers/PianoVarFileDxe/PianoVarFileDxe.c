@@ -34,6 +34,7 @@
 #include <Library/DebugLib.h>
 #include <Library/FileHandleLib.h>
 #include <Library/MemoryAllocationLib.h>
+#include <Library/PrintLib.h>
 #include <Library/UefiBootServicesTableLib.h>
 #include <Library/UefiLib.h>
 #include <Library/UefiRuntimeServicesTableLib.h>
@@ -56,9 +57,28 @@
 
 STATIC CONST CHAR16  *mFiles[2] = { L"\\EFI\\piano\\nvram-a.bin", L"\\EFI\\piano\\nvram-b.bin" };
 
+// The last restore and save, as text in a volatile variable that the
+// debug fastboot returns for "getvar:nvram-restore" and "getvar:nvram-save":
+// RELEASE builds print nothing.
+STATIC EFI_GUID  mNoteGuid = {
+  0x7C1E5A93, 0x2B64, 0x4D8F, { 0xA0, 0xE7, 0x93, 0xF4, 0xC1, 0x6B, 0x8D, 0x25 }
+};
+STATIC CHAR8  mRestoreNote[60] = "restore: no ESP yet";
+STATIC CHAR8  mSaveNote[60]    = "save: none";
+
 STATIC EFI_SIMPLE_FILE_SYSTEM_PROTOCOL  *mFs;
 STATIC EFI_SET_VARIABLE                 mSetVariable;   // the store's own
 STATIC EFI_EVENT                        mFsEvent, mSaveEvent, mExitEvent;
+
+STATIC
+VOID
+Note (
+  VOID
+  )
+{
+  mSetVariable (L"PianoVarFileRestore", &mNoteGuid, EFI_VARIABLE_BOOTSERVICE_ACCESS, AsciiStrLen (mRestoreNote), mRestoreNote);
+  mSetVariable (L"PianoVarFileSave", &mNoteGuid, EFI_VARIABLE_BOOTSERVICE_ACCESS, AsciiStrLen (mSaveNote), mSaveNote);
+}
 STATIC VOID                             *mFsRegistration;
 STATIC UINT64                           mSequence;      // of the current file
 STATIC UINTN                            mCurrent;       // its index, if mSequence
@@ -222,7 +242,7 @@ Collect (
 
   ZeroMem (&Guid, sizeof (Guid));
   for ( ; ; ) {
-    UINT32  Attr;
+    UINT32  Attr  = 0;
     UINTN   Bytes = 0, Length;
 
     NameSize = NV_NAME_MAX;
@@ -280,7 +300,6 @@ WriteFile (
   )
 {
   EFI_FILE_PROTOCOL  *Root = NULL, *Dir = NULL, *File = NULL;
-  EFI_FILE_INFO      *Info;
   UINTN              Written = Size;
   EFI_STATUS         Status;
 
@@ -298,6 +317,14 @@ WriteFile (
                    );
   if (!EFI_ERROR (Status)) {
     Dir->Close (Dir);
+
+    // Start from a new, empty file: an older, longer one must not leave a
+    // tail. Delete closes the handle whatever it returns.
+    if (!EFI_ERROR (Root->Open (Root, &File, (CHAR16 *)mFiles[Index], EFI_FILE_MODE_READ | EFI_FILE_MODE_WRITE, 0))) {
+      File->Delete (File);
+      File = NULL;
+    }
+
     Status = Root->Open (
                      Root,
                      &File,
@@ -312,21 +339,9 @@ WriteFile (
     return Status;
   }
 
-  // Cut to the new size first: an older, longer file must not leave a tail.
-  Info = FileHandleGetInfo (File);
-  if (Info == NULL) {
+  Status = File->Write (File, &Written, Data);
+  if (!EFI_ERROR (Status) && (Written != Size)) {
     Status = EFI_DEVICE_ERROR;
-  } else {
-    Info->FileSize = 0;
-    Status         = File->SetInfo (File, &gEfiFileInfoGuid, (UINTN)Info->Size, Info);
-    FreePool (Info);
-  }
-
-  if (!EFI_ERROR (Status)) {
-    Status = File->Write (File, &Written, Data);
-    if (!EFI_ERROR (Status) && (Written != Size)) {
-      Status = EFI_DEVICE_ERROR;
-    }
   }
 
   if (!EFI_ERROR (Status)) {
@@ -387,6 +402,9 @@ Save (
     DEBUG ((DEBUG_WARN, "PianoVarFile: save failed: %r\n", Status));
   }
 
+  AsciiSPrint (mSaveNote, sizeof (mSaveNote), "save %r, %u bytes, seq %lu", Status, Size, mSequence);
+  Note ();
+
   if (Data != NULL) {
     FreePool (Data);
   }
@@ -405,10 +423,23 @@ OnSave (
   Save ();
 }
 
+STATIC
+EFI_TPL
+CurrentTpl (
+  VOID
+  )
+{
+  EFI_TPL  Tpl = gBS->RaiseTPL (TPL_HIGH_LEVEL);
+
+  gBS->RestoreTPL (Tpl);
+  return Tpl;
+}
+
 // Wraps the store's SetVariable while boot services run. A change to a
-// non-volatile variable (or a deletion, size 0) schedules a save; the
-// event runs once the caller's TPL drops to TPL_CALLBACK, where the file
-// system may be used.
+// non-volatile variable (or a deletion, size 0) is saved at once when the
+// caller is an application (Visor), so it is on the ESP before the restart
+// that usually follows; from a driver it is saved by an event once the
+// caller's TPL drops to TPL_CALLBACK, where the file system may be used.
 STATIC
 EFI_STATUS
 EFIAPI
@@ -428,7 +459,11 @@ SetVariableHook (
       !(Attributes & NV_SKIP_ATTRS))
   {
     mDirty = TRUE;
-    gBS->SignalEvent (mSaveEvent);
+    if (CurrentTpl () == TPL_APPLICATION) {
+      Save ();
+    } else {
+      gBS->SignalEvent (mSaveEvent);
+    }
   }
 
   return Status;
@@ -501,6 +536,7 @@ Restore (
   }
 
   DEBUG ((DEBUG_INFO, "PianoVarFile: %u variables set, %u failed\n", Count, Failed));
+  AsciiSPrint (mRestoreNote, sizeof (mRestoreNote), "restore %u set, %u failed", Count, Failed);
 }
 
 // The one GPT partition named "esp" with a file system on it.
@@ -570,6 +606,7 @@ OnFileSystem (
     }
   }
 
+  AsciiSPrint (mRestoreNote, sizeof (mRestoreNote), "restore: no valid file");
   if (Best >= 0) {
     Restore (Data[Best], Size[Best]);
     mSequence = Seq[Best];
@@ -584,6 +621,7 @@ OnFileSystem (
 
   mStarted = TRUE;
   gBS->CloseEvent (mFsEvent);
+  Note ();
   Hook (TRUE);
   DEBUG ((DEBUG_INFO, "PianoVarFile: on the ESP, sequence %lu\n", mSequence));
 }

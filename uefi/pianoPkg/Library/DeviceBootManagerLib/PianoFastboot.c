@@ -552,6 +552,28 @@ BootDownloaded (
   mUsb->Send (FB_EP_RX, FB_RX_SIZE, mRx);
 }
 
+// PianoVarFileDxe's last restore or save, as text (getvar:nvram-*).
+STATIC
+VOID
+FbNvramNote (
+  IN CHAR16  *Name
+  )
+{
+  STATIC EFI_GUID  NoteGuid = {
+    0x7C1E5A93, 0x2B64, 0x4D8F, { 0xA0, 0xE7, 0x93, 0xF4, 0xC1, 0x6B, 0x8D, 0x25 }
+  };
+  CHAR8  Text[61];
+  UINTN  Size = sizeof (Text) - 1;
+
+  if (EFI_ERROR (gRT->GetVariable (Name, &NoteGuid, NULL, &Size, Text))) {
+    FbReply ("OKAY", "no note: driver not started", FbNextCommand);
+    return;
+  }
+
+  Text[Size] = '\0';
+  FbReply ("OKAY", Text, FbNextCommand);
+}
+
 STATIC
 VOID
 FbCommand (
@@ -570,6 +592,8 @@ FbCommand (
     FbReply ("OKAY", Text, FbNextCommand);
   } else if (AsciiStrCmp (Cmd, "getvar:is-userspace") == 0) {
     FbReply ("OKAY", "no", FbNextCommand);
+  } else if ((AsciiStrCmp (Cmd, "getvar:nvram-restore") == 0) || (AsciiStrCmp (Cmd, "getvar:nvram-save") == 0)) {
+    FbNvramNote (Cmd[13] == 'r' ? L"PianoVarFileRestore" : L"PianoVarFileSave");
   } else if (AsciiStrnCmp (Cmd, "getvar:", 7) == 0) {
     FbFail ("unknown variable");
   } else if (AsciiStrnCmp (Cmd, "download:", 9) == 0) {

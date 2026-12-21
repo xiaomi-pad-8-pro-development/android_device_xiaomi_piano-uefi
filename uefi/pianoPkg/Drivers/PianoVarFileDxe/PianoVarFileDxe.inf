@@ -27,6 +27,7 @@
   DebugLib
   FileHandleLib
   MemoryAllocationLib
+  PrintLib
   UefiBootServicesTableLib
   UefiDriverEntryPoint
   UefiLib
