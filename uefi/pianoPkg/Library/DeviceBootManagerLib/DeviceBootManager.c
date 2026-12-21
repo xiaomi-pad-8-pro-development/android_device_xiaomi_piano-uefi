@@ -39,6 +39,13 @@ StartEspLoader (
 
   Found = FALSE;
   EfiBootManagerConnectAll ();
+
+  // The ESP is connected now, so the saved variables are back: Visor's
+  // firmware settings button lands here after its restart.
+  if (PianoToolsRequested ()) {
+    PianoToolsRun ();
+  }
+
   if (EFI_ERROR (gBS->LocateHandleBuffer (ByProtocol, &gEfiSimpleFileSystemProtocolGuid, NULL, &Count, &Handles))) {
     return FALSE;
   }
@@ -74,7 +81,7 @@ STATIC EFI_GUID  mAndroidBootFileGuid = {
 };
 
 #ifdef PIANO_UNIXNU
-// UniXNUPkg/Application/UniXNU (iPadOS loader), built with -D UNIXNU.
+// UniXNUPkg/Application/UniXNU (macOS loader), built with -D UNIXNU.
 STATIC EFI_GUID  mUniXNUFileGuid = {
   0x9B665204, 0xA133, 0x47A2, { 0x93, 0x96, 0x9E, 0x2B, 0x37, 0x0A, 0x4E, 0x25 }
 };

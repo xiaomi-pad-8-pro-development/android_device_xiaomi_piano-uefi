@@ -1,17 +1,22 @@
 /** @file
-  Piano UEFI menu: a large-text, button-driven menu shown when there is
-  nothing to boot. Volume keys move, power selects.
+  Piano UEFI tools: a large-text menu for the "firmware settings" button of
+  Visor, which sets EFI_OS_INDICATIONS_BOOT_TO_FW_UI and restarts. Volume
+  keys move, power selects. Recovery and fastboot are reached the way the
+  selector does it for the volume keys: the restart reason goes into the
+  PMIC SDAM cell that ABL reads, then the tablet restarts.
 
   SPDX-License-Identifier: BSD-2-Clause-Patent
 **/
 
 #include <Uefi.h>
 #include <Library/BaseLib.h>
+#include <Library/IoLib.h>
 #include <Library/UefiBootServicesTableLib.h>
 #include <Library/UefiRuntimeServicesTableLib.h>
+#include <Guid/GlobalVariable.h>
 #include <Protocol/GraphicsOutput.h>
 
-#include "PianoMenu.h"
+#include "Piano.h"
 
 typedef UINT8 u8;
 
@@ -133,11 +138,106 @@ Text (UINTN X, UINTN Y, UINTN S, UINT32 Color, CONST CHAR8 *Str)
   }
 }
 
-STATIC CONST CHAR8 *mTitle[] = { "Reboot", "UEFI Shell", "Power off" };
-STATIC CONST CHAR8 *mNote[]  = {
+//
+// The restart reason, written through the SPMI arbiter (v7, EE0) like the
+// selector's keys.c: SID 0 SDAM (PPID 0x071), byte 0x48, bits 1-7, bit 0
+// kept. Values as the kernel's qcom-reboot-reason driver writes them.
+//
+#define ARB_CORE           0x0C400000
+#define ARB_CNFG           0x0C42D000
+#define ARB_OBSV           0x0C440000
+#define ARB_CHNLS          0x0C500000
+#define PPID_SDAM          0x071
+#define REASON_RECOVERY    0x01
+#define REASON_BOOTLOADER  0x02
+
+STATIC
+BOOLEAN
+SpmiApid (
+  IN  UINT16  Ppid,
+  OUT UINT16  *Apid
+  )
+{
+  UINT32  Version = MmioRead32 (ARB_CORE);
+  UINT32  Count   = MmioRead32 (ARB_CORE + 4) & 0x7FF;
+
+  if ((Version < 0x70000000) || (Version >= 0x80000000) || (Count == 0) || (Count > 1024)) {
+    return FALSE;
+  }
+
+  for (UINT32 Index = 0; Index < Count; Index++) {
+    UINT32  Map = MmioRead32 (ARB_CORE + 0x2000 + 4 * Index);
+
+    if ((Map != 0) && (((Map >> 8) & 0xFFF) == Ppid) && ((MmioRead32 (ARB_CNFG + 4 * Index) & 7) == 0)) {
+      *Apid = (UINT16)Index;
+      return TRUE;
+    }
+  }
+
+  return FALSE;
+}
+
+/* Wait up to 1 ms for a channel command; TRUE when it finished cleanly. */
+STATIC
+BOOLEAN
+SpmiDone (
+  IN UINTN  Channel
+  )
+{
+  for (UINTN Us = 0; Us < 1000; Us++) {
+    UINT32  Status = MmioRead32 (Channel + 0x08);
+
+    if (Status & 1) {
+      return (Status & 0xE) == 0;
+    }
+
+    gBS->Stall (1);
+  }
+
+  return FALSE;
+}
+
+STATIC
+BOOLEAN
+SetRestartReason (
+  IN UINT8  Reason
+  )
+{
+  UINT16  Apid;
+  UINTN   Channel;
+  UINT8   Old;
+
+  if (!SpmiApid (PPID_SDAM, &Apid)) {
+    return FALSE;
+  }
+
+  Channel = ARB_OBSV + 0x20 * (UINTN)Apid;
+  MmioWrite32 (Channel, (1U << 27) | (0x48 << 4));      // EXT_READL, 1 byte
+  if (!SpmiDone (Channel)) {
+    return FALSE;
+  }
+
+  Old     = (UINT8)MmioRead32 (Channel + 0x18);
+  Channel = ARB_CHNLS + 0x1000 * (UINTN)Apid;
+  MmioWrite32 (Channel + 0x10, (UINT8)((Old & 1) | (Reason << 1)));
+  MmioWrite32 (Channel, (0U << 27) | (0x48 << 4));      // EXT_WRITEL, 1 byte
+  return SpmiDone (Channel);
+}
+
+#define ITEMS  5
+#define ITEM_RECOVERY  0
+#define ITEM_FASTBOOT  1
+#define ITEM_REBOOT    2
+#define ITEM_OFF       3
+#define ITEM_BACK      4
+
+STATIC CONST CHAR8 *mTitle[ITEMS] = { "Recovery", "Fastboot", "Reboot", "Shut down", "Back" };
+STATIC CONST CHAR8 *mNote[ITEMS]  = {
+  "Restart into recovery",
+  "Restart into the bootloader (fastboot)",
   "Restart the tablet",
-  "Needs a keyboard to type",
   "Turn the tablet off",
+  "Return to the boot menu",
 };
 
 STATIC
@@ -145,24 +245,51 @@ VOID
 DrawItem (UINTN Index, BOOLEAN Selected)
 {
   UINTN W = 3200;
-  UINTN Y = 500 + Index * 320;
+  UINTN Y = 440 + Index * 270;
 
-  Fill (120, Y, W - 240, 290, Selected ? C_BORDER : C_PANEL);
-  Fill (128, Y + 8, W - 256, 274, C_PANEL);
-  Text (220, Y + 50, 12, C_TEXT, mTitle[Index]);
-  Text (220, Y + 175, 7, C_DIM, mNote[Index]);
+  Fill (120, Y, W - 240, 250, Selected ? C_BORDER : C_PANEL);
+  Fill (128, Y + 8, W - 256, 234, C_PANEL);
+  Text (220, Y + 45, 10, C_TEXT, mTitle[Index]);
+  Text (220, Y + 150, 6, C_DIM, mNote[Index]);
 }
 
-PIANO_MENU_CHOICE
-PianoMenuRun (VOID)
+BOOLEAN
+PianoToolsRequested (VOID)
+{
+  UINT64      OsIndications;
+  UINTN       Size;
+  UINT32      Attributes;
+  EFI_STATUS  Status;
+
+  Size   = sizeof (OsIndications);
+  Status = gRT->GetVariable (EFI_OS_INDICATIONS_VARIABLE_NAME, &gEfiGlobalVariableGuid, &Attributes, &Size, &OsIndications);
+  if (EFI_ERROR (Status) || (Size != sizeof (OsIndications)) ||
+      !(OsIndications & EFI_OS_INDICATIONS_BOOT_TO_FW_UI))
+  {
+    return FALSE;
+  }
+
+  // Once only: clear the request before the menu shows.
+  OsIndications &= ~(UINT64)EFI_OS_INDICATIONS_BOOT_TO_FW_UI;
+  if (OsIndications == 0) {
+    gRT->SetVariable (EFI_OS_INDICATIONS_VARIABLE_NAME, &gEfiGlobalVariableGuid, 0, 0, NULL);
+  } else {
+    gRT->SetVariable (EFI_OS_INDICATIONS_VARIABLE_NAME, &gEfiGlobalVariableGuid, Attributes, Size, &OsIndications);
+  }
+
+  return TRUE;
+}
+
+VOID
+PianoToolsRun (VOID)
 {
   EFI_STATUS    Status;
   EFI_INPUT_KEY Key;
-  UINTN         Sel = 0, Event;
+  UINTN         Sel = ITEM_BACK, Event;
 
   Status = gBS->LocateProtocol (&gEfiGraphicsOutputProtocolGuid, NULL, (VOID **)&mGop);
   if (EFI_ERROR (Status)) {
-    return PianoMenuShell;
+    return;
   }
 
   mDiv = MAX (3200 / mGop->Mode->Info->HorizontalResolution, 1);
@@ -174,12 +301,11 @@ PianoMenuRun (VOID)
   Fill (0, 0, W, H, C_BG);
   Text (120, 130, 14, C_TEXT, "PIANO UEFI");
   Fill (120, 300, W - 240, 4, C_PANEL);
-  Text (120, 380, 9, C_TEXT, "No operating system found");
-  for (UINTN I = 0; I < 3; I++) {
+  for (UINTN I = 0; I < ITEMS; I++) {
     DrawItem (I, I == Sel);
   }
-  Fill (120, 1800, W - 240, 4, C_PANEL);
-  Text (120, 1890, 7, C_DIM, "Volume keys to move - Power to select");
+  Fill (120, 1840, W - 240, 4, C_PANEL);
+  Text (120, 1910, 7, C_DIM, "Volume keys to move - Power to select");
 
   for (;;) {
     gBS->WaitForEvent (1, &gST->ConIn->WaitForKey, &Event);
@@ -189,24 +315,35 @@ PianoMenuRun (VOID)
     if (Key.ScanCode == SCAN_UP || Key.ScanCode == SCAN_DOWN ||
         Key.ScanCode == SCAN_LEFT || Key.ScanCode == SCAN_RIGHT) {
       BOOLEAN Down = Key.ScanCode == SCAN_DOWN || Key.ScanCode == SCAN_RIGHT;
-      UINTN   Next = (Sel + (Down ? 1 : 2)) % 3;
+      UINTN   Next = (Sel + (Down ? 1 : ITEMS - 1)) % ITEMS;
 
       DrawItem (Sel, FALSE);
       DrawItem (Next, TRUE);
       Sel = Next;
-    } else if (Key.UnicodeChar == CHAR_CARRIAGE_RETURN) {
+      continue;
+    }
+    if (Key.UnicodeChar != CHAR_CARRIAGE_RETURN) {
+      continue;
+    }
+
+    if (Sel == ITEM_BACK) {
       break;
     }
-  }
-
-  if (Sel == 0) {
+    if (Sel == ITEM_OFF) {
+      gRT->ResetSystem (EfiResetShutdown, EFI_SUCCESS, 0, NULL);
+    }
+    // A reason that cannot be written would make this a plain restart:
+    // stay in the menu instead.
+    if ((Sel == ITEM_RECOVERY) && !SetRestartReason (REASON_RECOVERY)) {
+      continue;
+    }
+    if ((Sel == ITEM_FASTBOOT) && !SetRestartReason (REASON_BOOTLOADER)) {
+      continue;
+    }
     gRT->ResetSystem (EfiResetCold, EFI_SUCCESS, 0, NULL);
-  } else if (Sel == 2) {
-    gRT->ResetSystem (EfiResetShutdown, EFI_SUCCESS, 0, NULL);
   }
 
   Fill (0, 0, W, H, 0);
   gST->ConOut->ClearScreen (gST->ConOut);
   gST->ConOut->EnableCursor (gST->ConOut, TRUE);
-  return PianoMenuShell;
 }

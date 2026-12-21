@@ -16,6 +16,7 @@
   Piano.h
   PianoDtb.c
   PianoFastboot.c
+  PianoMenu.c
   PianoReset.c
 
 [Packages]
@@ -31,6 +32,7 @@
   PeCoffGetEntryPointLib
   CacheMaintenanceLib
   DebugLib
+  IoLib
   DxeServicesLib
   DevicePathLib
   MemoryAllocationLib
@@ -48,6 +50,7 @@
   gFdtTableGuid
   gEfiFileInfoGuid
   gEfiEventExitBootServicesGuid
+  gEfiGlobalVariableGuid
 
 [Protocols]
   gEfiPartitionInfoProtocolGuid
