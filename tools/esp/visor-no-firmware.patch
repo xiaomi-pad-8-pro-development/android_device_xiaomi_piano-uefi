@@ -1,0 +1,101 @@
+diff --git a/src/gui/gui_panels.c b/src/gui/gui_panels.c
+index 0eb7d9a..fdc1b10 100644
+--- a/src/gui/gui_panels.c
++++ b/src/gui/gui_panels.c
+@@ -20,7 +20,7 @@ void layout_power(gui_state_t *state) {
+     UINTN icon_line = isz + 16;
+ 
+     UINTN block_h = 0;
+-    for (UINTN i = 0; i < POWER_ACTION_COUNT; i++)
++    for (UINTN i = 0; i < POWER_ACTION_SHOWN; i++)
+         block_h += (state->power_icons && icon[i]) ? icon_line : line_h;
+ 
+     int right_side = (state->power_position == POWER_POS_BOTTOMRIGHT ||
+@@ -32,7 +32,7 @@ void layout_power(gui_state_t *state) {
+                         : (INTN)(state->screen_height - margin - block_h);
+     INTN y = top;
+ 
+-    for (UINTN i = 0; i < POWER_ACTION_COUNT; i++) {
++    for (UINTN i = 0; i < POWER_ACTION_SHOWN; i++) {
+         if (state->power_icons && icon[i]) {
+             INTN x = right_side ? (INTN)(state->screen_width - margin - isz) : (INTN)margin;
+             state->pwr_x[i] = x; state->pwr_y[i] = y;
+@@ -46,6 +46,8 @@ void layout_power(gui_state_t *state) {
+             y += line_h;
+         }
+     }
++    for (UINTN i = POWER_ACTION_SHOWN; i < POWER_ACTION_COUNT; i++)
++        state->pwr_w[i] = state->pwr_h[i] = 0;
+     state->pwr_y0 = top;
+     state->pwr_y1 = top + (INTN)block_h;
+ }
+@@ -62,7 +64,7 @@ void draw_power_actions(gui_state_t *state, int focus_idx, int live) {
+     if (state->accent_valid)
+         dim = state->accent_roles[ROLE_ON_SURFACE_VARIANT];
+ 
+-    for (UINTN i = 0; i < POWER_ACTION_COUNT; i++) {
++    for (UINTN i = 0; i < POWER_ACTION_SHOWN; i++) {
+         int focused = ((int)i == focus_idx);
+         if (state->power_icons && icon[i]) {
+             if (live && !(focused && state->blur)) continue;
+diff --git a/src/gui/gui_run.c b/src/gui/gui_run.c
+index 6edc0a1..8f21de8 100644
+--- a/src/gui/gui_run.c
++++ b/src/gui/gui_run.c
+@@ -370,7 +370,7 @@ boot_entry_t* gui_run(gui_state_t *state) {
+                      * with only two buttons reach everything this way. */
+                     case 0x04:
+                         if (state->focus == FOCUS_POWER) {
+-                            if (state->power_sel < POWER_ACTION_COUNT - 1) state->power_sel++;
++                            if (state->power_sel < POWER_ACTION_SHOWN - 1) state->power_sel++;
+                             else if (state->entry_count) {
+                                 state->focus = FOCUS_ENTRIES;
+                                 state->selected = state->entry_count - 1;
+@@ -394,14 +394,14 @@ boot_entry_t* gui_run(gui_state_t *state) {
+                             state->selected++;
+                         } else {
+                             state->focus = FOCUS_POWER;
+-                            state->power_sel = POWER_ACTION_COUNT - 1;
++                            state->power_sel = POWER_ACTION_SHOWN - 1;
+                         }
+                         need_redraw = 1;
+                         break;
+                     case 0x02:
+                         if (power_top) {
+                             if (state->focus == FOCUS_POWER) {
+-                                if (state->power_sel < POWER_ACTION_COUNT - 1)
++                                if (state->power_sel < POWER_ACTION_SHOWN - 1)
+                                     state->power_sel++;
+                                 else
+                                     state->focus = FOCUS_ENTRIES;
+@@ -410,7 +410,7 @@ boot_entry_t* gui_run(gui_state_t *state) {
+                             if (state->focus == FOCUS_ENTRIES) {
+                                 state->focus = FOCUS_POWER;
+                                 state->power_sel = 0;
+-                            } else if (state->power_sel < POWER_ACTION_COUNT - 1) {
++                            } else if (state->power_sel < POWER_ACTION_SHOWN - 1) {
+                                 state->power_sel++;
+                             }
+                         }
+@@ -420,7 +420,7 @@ boot_entry_t* gui_run(gui_state_t *state) {
+                         if (power_top) {
+                             if (state->focus == FOCUS_ENTRIES) {
+                                 state->focus = FOCUS_POWER;
+-                                state->power_sel = POWER_ACTION_COUNT - 1;
++                                state->power_sel = POWER_ACTION_SHOWN - 1;
+                             } else if (state->power_sel > 0) {
+                                 state->power_sel--;
+                             }
+diff --git a/src/include/gui_internal.h b/src/include/gui_internal.h
+index ed0310d..5ad50b3 100644
+--- a/src/include/gui_internal.h
++++ b/src/include/gui_internal.h
+@@ -149,6 +149,8 @@ int entry_own_color(gui_state_t *state, boot_entry_t *e, color_t *out);
+ int gui_draw_background(gui_state_t *state);
+ int anim_tick(gui_state_t *state);
+ #define POWER_ACTION_COUNT 3
++/* Buttons drawn: Shutdown and Reboot. Firmware is left out. */
++#define POWER_ACTION_SHOWN 2
+ void layout_power(gui_state_t *state);
+ void draw_power_actions(gui_state_t *state, int focus_idx, int live);
+ void scene_restore_band(gui_state_t *state, INTN y, INTN h);
