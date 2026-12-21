@@ -31,6 +31,7 @@ def verify(base):
                     required |= {"piano-esp", "reclaim", "reclaim.sh"}
                     assert archive.read("reclaim.sh") == (ROOT / "tools/inject/reclaim.sh").read_bytes()
                 else:
+                    required.add("piano-esp")
                     assert "reclaim" not in names and "reclaim.sh" not in names
             assert required.issubset(names), str(required - set(names))
             assert (archive.getinfo(update).external_attr >> 16) & 0o111, "installer is not executable"

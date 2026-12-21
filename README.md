@@ -23,6 +23,17 @@ Run **UEFI Builder (piano)** in Actions, then flash in OrangeFox or TWRP:
 | `uninstall` | Restores boot, keeps the ESP |
 | `uninstall-clean` | Restores boot, gives the ESP back to data |
 
-Flash the installer again after every ROM update. Back up data first.
+Back up data first. The installer refuses a boot image that SunUEFI or
+piano-multiboot changed: restore stock boot with that tool first.
+
+The installer also keeps each stock boot image, as the ROM signed it, on the
+ESP (`piano/stock`), where a data wipe cannot reach it. `uninstall` puts it
+back while it still holds the Android installed; otherwise it rebuilds a
+plain boot image from the patched one.
+
+A ROM update writes a plain boot image and so takes the UEFI out of the
+updated slot. Our EvoX puts it back by itself on the first start after the
+update (`piano-inject --keep`, from the other slot); Skyward does it after it
+flashes a ROM. Elsewhere, flash the installer again.
 
 Details: [docs/DETAILS.md](docs/DETAILS.md)

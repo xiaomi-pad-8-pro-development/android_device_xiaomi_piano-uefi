@@ -53,8 +53,18 @@ successful physical-device boot. Fresh creation is experimental.
   512 MiB ESP. Fresh creation now saves a checksummed ownership receipt containing
   original and installed GPT snapshots plus the pre-shrink filesystem geometry.
   It publishes this with root-only permissions at `/data/adb/piano-uefi/esp-reclaim.receipt` before boot patching.
+- Install also keeps each boot image that is still stock (signed by the ROM)
+  gzipped on the ESP as `piano/stock/boot_a.img.gz` / `boot_b.img.gz`,
+  verified by unpacking, when gzip and 40 MB of ESP space are there. A later
+  install over a new stock image replaces the copy.
 - Ordinary uninstall: remove the injection from the current compatible boot
-  images; leave ESP, userdata boundary and receipt intact.
+  images; leave ESP, userdata boundary and receipt intact. A slot without the
+  injection is not written. Where a stock copy on the ESP holds the same
+  Android (its `--remove` output equals the slot's), the signed copy is
+  written instead of the rebuilt plain image.
+- All packages refuse boot images that SunUEFI (`SUNUEFI-SPLITv1`,
+  `-RSTRv1`, `-EMBEDv1`) or piano-multiboot (`PIANO-MULTIv1`/`v2`) wrapped
+  (`piano-inject --status`).
 - `-uninstall-clean.zip`: remove boot injection and reclaim an installer-owned
   ESP, then finish filesystem growth in a second recovery invocation.
 

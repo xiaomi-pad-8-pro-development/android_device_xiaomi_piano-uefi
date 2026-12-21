@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: BSD-2-Clause-Patent
 # Build recovery ZIPs: install Visor on a real ESP and patch boot_a/boot_b;
-# ordinary uninstall restores kernels and leaves ESP intact; reclaim is two-stage.
+# ordinary uninstall restores kernels (the signed stock images kept on the
+# ESP when they still fit) and leaves ESP intact; reclaim is two-stage.
 #
 #   tools/inject/make-zip.sh MU-PIANO.IMG OUT.ZIP [WALLPAPER...]
 #   tools/inject/make-zip.sh --esp DIR MU-PIANO.IMG OUT.ZIP
@@ -57,7 +58,7 @@ cp out/piano-inject out/piano-esp out/selector.bin "$stage/"
 rm -f "${zip_out%.zip}-installer.zip" "${zip_out%.zip}-uninstall.zip"
 (cd "$stage" && zip -q -r -X "${zip_out%.zip}-installer.zip" META-INF piano-inject piano-esp selector.bin uefi.bin esp esp.img)
 touch "$stage/uninstall"
-(cd "$stage" && zip -q -r -X "${zip_out%.zip}-uninstall.zip" META-INF piano-inject uninstall)
+(cd "$stage" && zip -q -r -X "${zip_out%.zip}-uninstall.zip" META-INF piano-inject piano-esp uninstall)
 cp tools/inject/reclaim.sh "$stage/"
 touch "$stage/reclaim"
 rm -f "${zip_out%.zip}-uninstall-clean.zip"

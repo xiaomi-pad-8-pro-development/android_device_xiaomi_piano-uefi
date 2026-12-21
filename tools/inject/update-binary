@@ -7,6 +7,12 @@
 # Fresh creation shrinks mounted decrypted F2FS without formatting userdata.
 # Uninstall (the ZIP holds a file named "uninstall"): takes them back out of
 # both boot images.
+#
+# Install keeps each stock boot image it wraps, as the ROM signed it, on the
+# ESP too (piano/stock), where a data wipe cannot reach it. Uninstall puts
+# that copy back when it holds the same Android as the slot, else the plain
+# image the injector gives back. Boot images another boot loader (SunUEFI,
+# piano-multiboot) wrapped are never changed.
 
 OUTFD=$2
 ZIP=$3
@@ -42,6 +48,75 @@ field() {
 free_kb() {
 	set -- $(df -k "$1" | tail -n 1)
 	if [ $# -ge 6 ]; then echo "$4"; else echo "$3"; fi
+}
+
+# esp_open ro|rw: mount the ESP at ESP_MOUNT unless it is mounted already.
+# Fails when there is no ESP or it cannot be mounted.
+esp_open() {
+	e_idx=$($TMP/piano-esp inspect /dev/block/sda 2>/dev/null) || return 1
+	case "$e_idx" in ''|0|*[!0-9]*) return 1 ;; esac
+	e_dev=/dev/block/sda$e_idx
+	[ -b "$e_dev" ] || return 1
+	ESP_MOUNT=$(mount_of "$e_dev" vfat)
+	[ -z "$ESP_MOUNT" ] || return 0
+	ESP_MOUNT=$TMP/esp-mount
+	mkdir -p "$ESP_MOUNT"
+	mount -t vfat -o "$1" "$e_dev" "$ESP_MOUNT" || return 1
+	ESP_OWN_MOUNT=1
+}
+
+esp_close() {
+	sync
+	[ "$ESP_OWN_MOUNT" != 1 ] || umount "$ESP_MOUNT" 2>/dev/null
+	ESP_OWN_MOUNT=0
+}
+
+STOCK_DIR=piano/stock
+
+# Copy the stock images found in the preflight to the ESP. Not fatal:
+# /sdcard holds a copy as well.
+esp_keep_stock() {
+	ls $TMP/stock_* >/dev/null 2>&1 || return 0
+	command -v gzip >/dev/null || { ui_print "Note: no gzip here; the stock boot copy is on /sdcard only."; return 0; }
+	esp_open rw || { ui_print "Note: ESP not reachable now; the stock boot copy is on /sdcard only."; return 0; }
+	kept=
+	for slot in _a _b; do
+		[ -f $TMP/stock$slot ] || continue
+		f=$ESP_MOUNT/$STOCK_DIR/boot$slot.img.gz
+		k=$(free_kb "$ESP_MOUNT")
+		case "$k" in ''|*[!0-9]*) k=0 ;; esac
+		[ "$k" -ge 40000 ] || { ui_print "Note: the ESP is too full for a stock boot copy."; break; }
+		if mkdir -p "$ESP_MOUNT/$STOCK_DIR" && gzip -c $TMP/boot$slot.img > "$f.new" &&
+		   gzip -dc "$f.new" > $TMP/check.img && cmp -s $TMP/check.img $TMP/boot$slot.img &&
+		   mv "$f.new" "$f"; then
+			kept="$kept boot$slot"
+		else
+			rm -f "$f.new"
+			ui_print "Note: could not copy boot$slot to the ESP."
+		fi
+		rm -f $TMP/check.img
+	done
+	esp_close
+	[ -z "$kept" ] || ui_print "Stock boot on the ESP:$kept"
+}
+
+# stock_for SLOT: when a stock copy on the ESP holds the same Android as
+# $TMP/new$SLOT.img, the plain image uninstall made, use the signed copy.
+stock_for() {
+	[ -n "$ESP_MOUNT" ] || return 0
+	for f in "$ESP_MOUNT/$STOCK_DIR"/boot_a.img.gz "$ESP_MOUNT/$STOCK_DIR"/boot_b.img.gz; do
+		[ -f "$f" ] || continue
+		gzip -dc "$f" > $TMP/esp-stock.img 2>/dev/null || continue
+		[ "$($TMP/piano-inject --status $TMP/esp-stock.img)" = stock ] || continue
+		$TMP/piano-inject --remove $TMP/esp-stock.img $TMP/esp-plain.img >/dev/null 2>&1 || continue
+		if cmp -s $TMP/esp-plain.img $TMP/new$1.img; then
+			mv $TMP/esp-stock.img $TMP/new$1.img
+			rm -f $TMP/esp-plain.img
+			ui_print "boot$1: the signed stock image goes back"
+			return 0
+		fi
+	done
+	rm -f $TMP/esp-stock.img $TMP/esp-plain.img
 }
 
 abort() {
@@ -83,6 +158,12 @@ if [ "$mode" = uninstall-reclaim ]; then
     reclaim_prepare
 fi
 
+# Uninstall can put the signed stock images on the ESP back (read only).
+# Reclaim deletes the ESP; it takes the plain images.
+if [ "$mode" = uninstall ] && [ -x $TMP/piano-esp ] && command -v gzip >/dev/null; then
+    esp_open ro || ESP_MOUNT=
+fi
+
 # Preflight every boot image before any storage mutation.
 valid=0
 for slot in _a _b; do
@@ -90,6 +171,17 @@ for slot in _a _b; do
     [ -e "$dev" ] || continue
     dd if="$dev" of=$TMP/boot$slot.img bs=1M 2>/dev/null || abort "cannot read boot$slot"
     head -c 8 $TMP/boot$slot.img | grep -q 'ANDROID!' || continue
+    st=$($TMP/piano-inject --status $TMP/boot$slot.img)
+    case "$st" in
+    sunuefi) abort "boot$slot has SunUEFI. Restore stock boot with SunUEFI's own tool first." ;;
+    piano-multiboot) abort "boot$slot has piano-multiboot. Restore stock boot with its own tool first." ;;
+    stock) [ "$mode" = install ] && touch $TMP/stock$slot ;;
+    esac
+    if [ "$mode" != install ] && [ "$st" != piano-uefi ]; then
+        ui_print "boot$slot: no UEFI in it, left as it is"
+        valid=1
+        continue
+    fi
     if [ "$mode" = install ]; then
         $TMP/piano-inject $TMP/boot$slot.img $TMP/selector.bin $TMP/uefi.bin --no-esp $TMP/new$slot.img > $TMP/log 2>&1
     else
@@ -98,9 +190,11 @@ for slot in _a _b; do
     [ "$(wc -c < $TMP/new$slot.img)" -le "$(blockdev --getsize64 "$dev")" ] || abort "boot$slot: new image does not fit"
     mkdir -p "$BACKUP_DIR" || abort "boot backup storage unavailable"
     cp $TMP/boot$slot.img "$BACKUP_DIR/boot$slot-before-$mode.img" || abort "cannot back up boot$slot"
+    [ "$mode" = install ] || stock_for $slot
     valid=1
 done
 [ "$valid" = 1 ] || abort "no Android boot image found"
+[ "$mode" = install ] || esp_close
 
 if [ "$mode" = install ]; then
     idx=$($TMP/piano-esp inspect /dev/block/sda 2>$TMP/log) || abort "ESP inspection: $(cat $TMP/log)"
@@ -151,6 +245,7 @@ if [ "$mode" = install ]; then
         ESP_UPDATING=0
         ui_print "Visor updated on existing ESP; other files preserved."
     fi
+    esp_keep_stock
 fi
 
 # Both slots, so the UEFI stays after a slot switch.
@@ -167,7 +262,7 @@ for slot in _a _b; do
 	ui_print "boot$slot: done"
 	done_any=1
 done
-[ $done_any = 1 ] || abort "no Android boot image found"
+[ $done_any = 1 ] || [ "$mode" != install ] || abort "no Android boot image found"
 
 if [ "$mode" = uninstall-reclaim ]; then
     reclaim_apply
@@ -179,6 +274,8 @@ rm -rf $TMP
 if [ $mode = install ]; then
 	ui_print "Done. Reboot: Visor starts. Hold volume down at the Mi logo"
 	ui_print "for fastboot, volume up for recovery."
+elif [ $done_any = 0 ]; then
+	ui_print "Nothing to remove: no boot slot has the UEFI."
 else
 	ui_print "Done. Old boot images are in $BACKUP_DIR."
 fi
