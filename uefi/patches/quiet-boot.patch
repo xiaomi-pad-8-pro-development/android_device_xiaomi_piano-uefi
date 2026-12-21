@@ -1,0 +1,32 @@
+diff --git a/Silicon/Silicium/SiliciumPkg/Library/BootManagerLib/BootManager.c b/Silicon/Silicium/SiliciumPkg/Library/BootManagerLib/BootManager.c
+index 9b18ddb1..9a1c465e 100644
+--- a/Silicon/Silicium/SiliciumPkg/Library/BootManagerLib/BootManager.c
++++ b/Silicon/Silicium/SiliciumPkg/Library/BootManagerLib/BootManager.c
+@@ -104,22 +104,12 @@ PlatformBootManagerAfterConsole ()
+   // Post Setup GOP
+   PostGopSetup (&GopProtocol);
+ 
+-  // Display Boot Logo
+-  Status = DisplayBootGraphic (BG_SYSTEM_LOGO);
+-  if (EFI_ERROR (Status)) {
+-    DEBUG ((EFI_D_ERROR, "%a: Failed to Display Boot Logo! Status = %r\n", __FUNCTION__, Status));
+-  }
+-
+-  // Register Key Callback
++  // piano: no boot logo and no "[Volume Up] Boot Manager" line. The
++  // screen stays dark from the bootloader's logo until the boot menu
++  // draws its own. XPos/YPos stay 0, so the wait callback prints nothing.
+   Status = RegisterKeyCallback ((EFI_DEVICE_PATH_PROTOCOL *)&KeypadDevicePath);
+-  if (!EFI_ERROR (Status) && GopProtocol != NULL) {
+-    // Set Screen Resolution
+-    UINT32 ScreenWidth  = GopProtocol->Mode->Info->HorizontalResolution;
+-    UINT32 ScreenHeight = GopProtocol->Mode->Info->VerticalResolution;
+-
+-    // Set Combo Message Position
+-    XPos = (ScreenWidth - AsciiStrLen (ComboMessage) * EFI_GLYPH_WIDTH) / 2;
+-    YPos = ScreenHeight * 48 / 50;
++  if (EFI_ERROR (Status)) {
++    DEBUG ((EFI_D_ERROR, "%a: Failed to Register Key Callback! Status = %r\n", __FUNCTION__, Status));
+   }
+ 
+   // Execute Secondary After Console

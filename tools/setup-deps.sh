@@ -17,6 +17,8 @@ if [ ! -d "$mu" ]; then
 	git -C "$mu/Mu_Basecore" apply "$PWD/uefi/patches/mu-basecore.patch"
 	git -C "$mu" apply "$PWD/uefi/patches/bootshim.patch"
 	git -C "$mu" apply "$PWD/uefi/patches/sec-entry-arg.patch"
+	# No Mu-Silicium logo or key hint before the boot menu.
+	git -C "$mu" apply "$PWD/uefi/patches/quiet-boot.patch"
 fi
 
 link() {
