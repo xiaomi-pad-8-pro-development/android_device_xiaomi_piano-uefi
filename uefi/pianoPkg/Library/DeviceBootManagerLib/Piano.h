@@ -16,12 +16,4 @@ PianoResetHookInstall (VOID);
 VOID
 PianoFastbootStart (VOID);
 
-/* TRUE once after Visor asked for firmware settings (OsIndications); clears it. */
-BOOLEAN
-PianoToolsRequested (VOID);
-
-/* Recovery, fastboot, reboot, shut down; returns on Back (PianoMenu.c). */
-VOID
-PianoToolsRun (VOID);
-
 #endif
