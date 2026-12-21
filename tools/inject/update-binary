@@ -230,6 +230,13 @@ if [ "$mode" = install ]; then
         case "$need_kb" in ''|*[!0-9]*) abort "cannot measure Visor's size" ;; esac
         case "$free_kb" in ''|*[!0-9]*) abort "cannot determine ESP free space" ;; esac
         [ "$free_kb" -ge "$need_kb" ] || abort "not enough free ESP space"
+        # The user's hide= / rename= lines survive the new boot.conf.
+        : >$TMP/esp-names
+        if [ -f "$ESP_MOUNT/EFI/visor/boot.conf" ]; then
+            while IFS= read -r line || [ -n "$line" ]; do
+                case "$line" in hide=*|rename=*) printf '%s\n' "$line" >>$TMP/esp-names ;; esac
+            done <"$ESP_MOUNT/EFI/visor/boot.conf"
+        fi
         ESP_UPDATING=1
         cp -R $TMP/esp/. "$ESP_MOUNT"/ || abort "cannot update Visor"
         sync
@@ -238,6 +245,11 @@ if [ "$mode" = install ]; then
         while IFS= read -r file; do
             cmp "$TMP/esp/$file" "$ESP_MOUNT/$file" >/dev/null 2>&1 || abort "ESP verification failed: $file"
         done <$TMP/esp-files
+        if [ -s $TMP/esp-names ]; then
+            cat $TMP/esp-names >>"$ESP_MOUNT/EFI/visor/boot.conf" || abort "cannot keep hide=/rename= lines"
+            sync
+            ui_print "Kept $(($(wc -l <$TMP/esp-names))) hide/rename line(s) in boot.conf."
+        fi
         if [ "$ESP_OWN_MOUNT" = 1 ]; then
             umount "$ESP_MOUNT" || abort "cannot unmount ESP"
             ESP_OWN_MOUNT=0

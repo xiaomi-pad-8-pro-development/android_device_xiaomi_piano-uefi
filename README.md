@@ -41,6 +41,11 @@ To start another system once, on the next boot only, write its title to
 as root on Android, Linux or in recovery. Visor deletes the file and starts
 that entry without the menu; the boot after is as usual.
 
+To leave an entry out of Visor's menu or give it a shorter name:
+`sh tools/visor-next --hide "Windows Boot Manager"`, `--show TITLE`,
+`--rename TITLE NEW`, `--names` to list them. They are `hide=` and
+`rename=` lines in `boot.conf`, and reinstalling the UEFI keeps them.
+
 UEFI variables do not survive a restart on this tablet, so Visor also keeps
 its own settings (the entry booted last, the theme in `cycle` mode) as files
 in `\EFI\visor\state`. With `remember_last=1` (the default here) it starts

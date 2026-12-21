@@ -7,40 +7,51 @@
 #   sh visor-next --cancel
 #   sh visor-next --list
 #
+# Hide an entry from the menu, or give it another name (in boot.conf):
+#
+#   sh visor-next --hide TITLE         sh visor-next --show TITLE
+#   sh visor-next --rename TITLE NEW   sh visor-next --rename TITLE
+#   sh visor-next --names              (lists the hide= and rename= lines)
+#
 # Writes TITLE to \EFI\visor\oneshot on the ESP. Visor deletes the file and
 # starts that entry with no menu; after that the default entry is back.
 # TITLE is the entry's title as Visor shows it, or its Boot Loader Spec id.
 #
 # Runs as root on Android (with root, e.g. KernelSU), in a recovery, or on
 # Linux. Finds the ESP by its partition name, "esp". Needs no awk.
+# VISOR_ESP=DIR uses an ESP already mounted (or copied) at DIR instead.
 
 die() { echo "visor-next: $*" >&2; exit 1; }
 
-[ "$(id -u)" = 0 ] || die "run as root"
-[ $# -ge 1 ] || { sed -n '4,15s/^# \{0,1\}//p' "$0"; exit 2; }
+[ $# -ge 1 ] || { sed -n '4,22s/^# \{0,1\}//p' "$0"; exit 2; }
 
-dev=
-for d in /dev/block/by-name/esp /dev/disk/by-partlabel/esp; do
-	[ -e "$d" ] && { dev=$d; break; }
-done
-[ -n "$dev" ] || die "no partition named esp: is the UEFI installed?"
-
-# An ESP already mounted (Linux /boot/efi) is used where it is.
-mnt=
-real=$(readlink -f "$dev")
-while read -r m_dev m_dir m_type m_rest; do
-	[ "$m_type" = vfat ] || continue
-	[ "$m_dev" = "$dev" ] || [ "$m_dev" = "$real" ] || continue
-	mnt=$m_dir
-	break
-done < /proc/mounts
 own=0
-if [ -z "$mnt" ]; then
-	mnt=${TMPDIR:-/tmp}/visor-next.$$
-	[ -d /data/local/tmp ] && mnt=/data/local/tmp/visor-next.$$
-	mkdir -p "$mnt" || die "cannot make $mnt"
-	mount -t vfat -o rw "$dev" "$mnt" || { rmdir "$mnt"; die "cannot mount $dev"; }
-	own=1
+if [ -n "${VISOR_ESP:-}" ]; then
+	mnt=$VISOR_ESP
+else
+	[ "$(id -u)" = 0 ] || die "run as root"
+	dev=
+	for d in /dev/block/by-name/esp /dev/disk/by-partlabel/esp; do
+		[ -e "$d" ] && { dev=$d; break; }
+	done
+	[ -n "$dev" ] || die "no partition named esp: is the UEFI installed?"
+
+	# An ESP already mounted (Linux /boot/efi) is used where it is.
+	mnt=
+	real=$(readlink -f "$dev")
+	while read -r m_dev m_dir m_type m_rest; do
+		[ "$m_type" = vfat ] || continue
+		[ "$m_dev" = "$dev" ] || [ "$m_dev" = "$real" ] || continue
+		mnt=$m_dir
+		break
+	done < /proc/mounts
+	if [ -z "$mnt" ]; then
+		mnt=${TMPDIR:-/tmp}/visor-next.$$
+		[ -d /data/local/tmp ] && mnt=/data/local/tmp/visor-next.$$
+		mkdir -p "$mnt" || die "cannot make $mnt"
+		mount -t vfat -o rw "$dev" "$mnt" || { rmdir "$mnt"; die "cannot mount $dev"; }
+		own=1
+	fi
 fi
 done_() {
 	sync
@@ -50,7 +61,50 @@ done_() {
 [ -d "$mnt/EFI/visor" ] || { done_; die "Visor is not on the ESP"; }
 f=$mnt/EFI/visor/oneshot
 
+# Rewrite boot.conf without hide=TITLE / rename=TITLE => ... lines, then
+# add $3 (a new line) if given. Titles are compared as plain text.
+names_edit() {	# key title [new line]
+	conf=$mnt/EFI/visor/boot.conf
+	[ -f "$conf" ] || { done_; die "no boot.conf on the ESP"; }
+	: > "$conf.new" || { done_; die "cannot write $conf.new"; }
+	while IFS= read -r line || [ -n "$line" ]; do
+		case "$line" in
+		"hide=$2"|"rename=$2 =>"*|"rename=$2=>"*)
+			[ "$1" = hide ] && [ "${line#hide=}" != "$line" ] && continue
+			[ "$1" = rename ] && [ "${line#rename=}" != "$line" ] && continue ;;
+		esac
+		printf '%s\n' "$line" >> "$conf.new"
+	done < "$conf"
+	[ -z "${3:-}" ] || printf '%s\n' "$3" >> "$conf.new"
+	mv "$conf.new" "$conf" || { rm -f "$conf.new"; done_; die "cannot replace boot.conf"; }
+}
+
 case "$1" in
+--hide|--show)
+	[ -n "${2:-}" ] || { done_; die "$1 needs a title"; }
+	if [ "$1" = --hide ]; then
+		names_edit hide "$2" "hide=$2"; echo "Hidden: $2"
+	else
+		names_edit hide "$2"; echo "Shown: $2"
+	fi
+	done_
+	exit 0 ;;
+--rename)
+	[ -n "${2:-}" ] || { done_; die "--rename needs a title"; }
+	case "$2${3:-}" in *"=>"*) done_; die "a title cannot contain =>" ;; esac
+	if [ -n "${3:-}" ]; then
+		names_edit rename "$2" "rename=$2 => $3"; echo "Renamed: $2 -> $3"
+	else
+		names_edit rename "$2"; echo "Name back to: $2"
+	fi
+	done_
+	exit 0 ;;
+--names)
+	while IFS= read -r line || [ -n "$line" ]; do
+		case "$line" in hide=*|rename=*) printf '%s\n' "$line" ;; esac
+	done < "$mnt/EFI/visor/boot.conf"
+	done_
+	exit 0 ;;
 --cancel)
 	rm -f "$f"
 	done_

@@ -1,0 +1,153 @@
+diff --git a/features/features.mk b/features/features.mk
+index ac89347..5bb0671 100644
+--- a/features/features.mk
++++ b/features/features.mk
+@@ -214,7 +214,7 @@ CORE_SRC := core/main.c \
+             core/efi_helpers.c core/efi_var.c core/efi_path.c core/efi_file.c \
+             core/efi_fsdrv.c core/efi_log.c core/gpt_disk.c \
+             config/config.c config/config_util.c config/config_entry.c \
+-            config/config_cmdline.c config/config_keys.c \
++            config/config_cmdline.c config/config_keys.c config/config_names.c \
+             boot/linux_boot.c boot/linux_initrd.c boot/linux_file.c \
+             boot/windows_boot.c \
+             text/text_menu.c
+diff --git a/src/config/config.c b/src/config/config.c
+index dc3d00c..50982b3 100644
+--- a/src/config/config.c
++++ b/src/config/config.c
+@@ -187,6 +187,8 @@ EFI_STATUS config_parse(config_t *config) {
+     config->entries = NULL;
+     config->tail = NULL;
+     config->entry_count = 0;
++    config->hide_count = 0;
++    config->rename_count = 0;
+ 
+     CHAR16 *buf = read_text_file(CONFIG_FILE);
+     if (!buf) {
+diff --git a/src/config/config_keys.c b/src/config/config_keys.c
+index 95e8dc3..6c102a5 100644
+--- a/src/config/config_keys.c
++++ b/src/config/config_keys.c
+@@ -131,6 +131,34 @@ void apply_global(config_t *config, CHAR16 *key, CHAR16 *value) {
+             if (config->default_name) efi_free_pool(config->default_name);
+             config->default_name = efi_strdup(value);
+         }
++    } else if (efi_strcmp(key, L"hide") == 0) {
++        if (value[0] && config->hide_count < CONFIG_NAME_RULES)
++            config->hide[config->hide_count++] = efi_strdup(value);
++        else if (value[0])
++            efi_log(L"WARN: too many hide= lines - ignored");
++    } else if (efi_strcmp(key, L"rename") == 0) {
++        /* rename=<title> => <new title> */
++        CHAR16 *arrow = NULL;
++        for (CHAR16 *p = value; p[0] && p[1]; p++)
++            if (p[0] == '=' && p[1] == '>') { arrow = p; break; }
++        if (!arrow) {
++            efi_log(L"WARN: rename= needs <title> => <new title> - ignored");
++        } else if (config->rename_count >= CONFIG_NAME_RULES) {
++            efi_log(L"WARN: too many rename= lines - ignored");
++        } else {
++            CHAR16 *from_end = arrow, *to = arrow + 2;
++            while (from_end > value && (from_end[-1] == ' ' || from_end[-1] == '\t'))
++                from_end--;
++            while (*to == ' ' || *to == '\t') to++;
++            *from_end = 0;
++            if (value[0] && to[0]) {
++                config->rename_from[config->rename_count] = efi_strdup(value);
++                config->rename_to[config->rename_count]   = efi_strdup(to);
++                config->rename_count++;
++            } else {
++                efi_log(L"WARN: rename= with an empty title - ignored");
++            }
++        }
+     } else if (efi_strcmp(key, L"quiet") == 0) {
+         config->quiet = (*value == '1' || *value == 't' || *value == 'y');
+     } else if (efi_strcmp(key, L"text_menu") == 0 || efi_strcmp(key, L"text_mode") == 0) {
+diff --git a/src/config/config_names.c b/src/config/config_names.c
+new file mode 100644
+index 0000000..5f61f20
+--- /dev/null
++++ b/src/config/config_names.c
+@@ -0,0 +1,44 @@
++/* config_names.c - hide= and rename= for found boot entries */
++#include "config_internal.h"
++
++/*
++ * Runs once the entries are known, before default=, remember_last and the
++ * loader variables look at their names. Titles match exactly. Entries a
++ * hotplug scan adds later (removable media) are not filtered.
++ */
++void config_names_apply(config_t *config) {
++    boot_entry_t **link = &config->entries;
++    boot_entry_t *last = NULL;
++    UINTN index = 0;
++
++    while (*link) {
++        boot_entry_t *e = *link;
++        int hidden = 0;
++
++        for (UINTN i = 0; e->name && i < config->hide_count; i++)
++            if (efi_strcmp(e->name, config->hide[i]) == 0) { hidden = 1; break; }
++        if (hidden) {
++            efi_log(L"config: hide= drops entry");
++            efi_log(e->name);
++            *link = e->next;
++            e->next = NULL;
++            config->entry_count--;
++            /* Not freed: nothing else points at it, and it is small. */
++            continue;
++        }
++        for (UINTN i = 0; e->name && i < config->rename_count; i++)
++            if (efi_strcmp(e->name, config->rename_from[i]) == 0) {
++                CHAR16 *n = efi_strdup(config->rename_to[i]);
++                if (n) {
++                    efi_log(L"config: rename= renames entry");
++                    efi_free_pool(e->name);
++                    e->name = n;
++                }
++                break;
++            }
++        e->index = index++;
++        last = e;
++        link = &e->next;
++    }
++    config->tail = last;
++}
+diff --git a/src/core/main.c b/src/core/main.c
+index eb7a140..c8182f1 100644
+--- a/src/core/main.c
++++ b/src/core/main.c
+@@ -150,6 +150,7 @@ EFI_STATUS efi_main(EFI_HANDLE image_handle, EFI_SYSTEM_TABLE *system_table) {
+     }
+     { CHAR16 d[80]; SPrint(d, sizeof(d), L"main: config parsed, %d entr%s",
+         (int)config.entry_count, config.entry_count == 1 ? L"y" : L"ies"); efi_log(d); }
++    config_names_apply(&config);
+     if (config.entry_count == 0)
+         efi_log(L"WARN: no boot entries found - starting from zero");
+ 
+diff --git a/src/include/config.h b/src/include/config.h
+index 059ae9e..ddddd2c 100644
+--- a/src/include/config.h
++++ b/src/include/config.h
+@@ -17,6 +17,13 @@ typedef struct {
+     int   timeout_set;      /* boot.conf stated timeout= */
+     UINTN default_entry;
+     CHAR16 *default_name;   /* default=<title> picks by name */
++    /* hide=<title> and rename=<title> => <new title>, applied after the
++     * entries are found (config_names_apply). */
++#define CONFIG_NAME_RULES 16
++    CHAR16 *hide[CONFIG_NAME_RULES];
++    UINTN   hide_count;
++    CHAR16 *rename_from[CONFIG_NAME_RULES], *rename_to[CONFIG_NAME_RULES];
++    UINTN   rename_count;
+     int   quiet;
+     int   text_menu;
+     UINTN res_w;
+@@ -141,6 +148,7 @@ typedef struct {
+ } config_t;
+ 
+ EFI_STATUS config_parse(config_t *config);
++void config_names_apply(config_t *config);
+ 
+ int config_early_file_log_enabled(void);
+ 
