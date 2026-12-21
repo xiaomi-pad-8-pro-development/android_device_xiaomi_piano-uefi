@@ -15,6 +15,8 @@ ABL ──► boot.img (kernel + selector + UEFI)
 
 ## Install
 
+New here? Start with the [user guide](docs/GUIDE.md).
+
 Run **UEFI Builder (piano)** in Actions, then flash in OrangeFox or TWRP:
 
 | Zip | Does |
