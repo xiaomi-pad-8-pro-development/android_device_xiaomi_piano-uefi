@@ -107,9 +107,20 @@ int main(void)
 	CHECK(prop_end(&c) > e && trailer_ok(prop_end(&c), "androidboot.mode = \"charger\"\n"), "valid bootconfig, end moved");
 	CHECK(trailer_ok(prop_end(&c), "androidboot.serialno=123\n"), "old lines kept");
 
+	/* 2b. charger wakes as seen on the tablet */
+	{
+		const char *yes[] = { "bootinfo.pureason=0x40010", "bootinfo.pureason=0x20", "bootinfo.pureason=0x40030" };
+		struct chosen y;
+		for (unsigned i = 0; i < sizeof(yes) / sizeof(*yes); i++) {
+			u8 *f = make(yes[i], s, e, 8, 0);
+			char what[128]; snprintf(what, sizeof(what), "charger wake: %s", yes[i]);
+			CHECK(chosen_read(f, &y) && charger_woke(&y), what);
+		}
+	}
+
 	/* 3. not a charger wake */
 	const char *no[] = { "bootinfo.pureason=0x80001", "bootinfo.pureason=0x80011",
-		"bootinfo.pureason=0x40010", "bootinfo.pureason=0x80090", "bootinfo.pureason=zz",
+		"bootinfo.pureason=0x40001", "bootinfo.pureason=0x40011", "bootinfo.pureason=0x80090", "bootinfo.pureason=0x40000", "bootinfo.pureason=zz",
 		"bootinfo.pureason=0x80010 bootinfo.pureason=0x80010", "xbootinfo.pureason=0x80010",
 		"console=tty0", "bootinfo.pureason=0x123456789" };
 	for (unsigned i = 0; i < sizeof(no) / sizeof(*no); i++) {

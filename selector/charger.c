@@ -8,11 +8,14 @@
  * was pressed: the tablet starts Visor and then a system. ABL still says
  * why it woke, in bootinfo.pureason on the command line in /chosen:
  *
- *   0x80000  cold boot (the tablet was off)
  *   0x00030  a USB or DC charger
- *   0x00081  the power key, a hard reset
+ *   0x00081  the power key, a hard reset (any restart)
  *
- * For a cold boot by a charger alone, the line androidboot.mode = "charger"
+ * Seen on the tablet: 0x40010 woken by USB after a shut down, 0x40001 and
+ * 0x80001 after a restart. The bits above the low byte change between
+ * boots of the same kind, so only the low byte is read.
+ *
+ * For a wake by a charger alone, the line androidboot.mode = "charger"
  * is added to the bootconfig block at the end of the ramdisk, the same
  * setting ABL gives Android itself for poweroff_cg, and Android starts.
  *
@@ -32,7 +35,6 @@
 #define FDT_END		9U
 #define FDT_MAX		(2U << 20)
 
-#define PU_COLD		0x80000U
 #define PU_CHARGER	0x00030U
 #define PU_KEY_OR_RESET	0x00081U
 
@@ -233,7 +235,7 @@ int charger_woke(const struct chosen *c)
 
 	if (!arg_hex(c, "bootinfo.pureason=", &pu))
 		return 0;
-	return (pu & PU_COLD) && (pu & PU_CHARGER) && !(pu & PU_KEY_OR_RESET);
+	return (pu & PU_CHARGER) && !(pu & PU_KEY_OR_RESET);
 }
 
 /* A line that starts with the key androidboot.mode. */
