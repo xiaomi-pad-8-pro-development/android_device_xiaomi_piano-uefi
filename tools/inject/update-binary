@@ -100,6 +100,38 @@ esp_keep_stock() {
 	[ -z "$kept" ] || ui_print "Stock boot on the ESP:$kept"
 }
 
+# Copy the ownership receipt to the ESP, where a data wipe cannot reach it;
+# the clean uninstall needs it. A new ESP can only be mounted after a reboot,
+# so the copy is made by the next install. Not fatal: /data has it.
+ESP_RECEIPT=piano/esp-reclaim.receipt
+esp_keep_receipt() {
+	r=/data/adb/piano-uefi/esp-reclaim.receipt
+	[ -f "$r" ] || return 0
+	esp_open rw || return 0
+	f=$ESP_MOUNT/$ESP_RECEIPT
+	if ! cmp -s "$r" "$f"; then
+		if mkdir -p "$ESP_MOUNT/piano" && cp "$r" "$f.new" && cmp -s "$r" "$f.new" && mv "$f.new" "$f"; then
+			ui_print "Uninstall receipt copied to the ESP."
+		else
+			rm -f "$f.new"
+			ui_print "Note: could not copy the uninstall receipt to the ESP."
+		fi
+	fi
+	esp_close
+}
+
+# boot_back SLOTS: a boot write failed; put back what those slots held.
+boot_back() {
+	for b in $1; do
+		if dd if=$TMP/boot$b.img of=/dev/block/by-name/boot$b bs=1M conv=fsync 2>/dev/null &&
+		   head -c "$(wc -c < $TMP/boot$b.img)" /dev/block/by-name/boot$b | cmp -s - $TMP/boot$b.img; then
+			ui_print "boot$b: the old image is back"
+		else
+			ui_print "boot$b: NOT restored. Do not reboot; flash $BACKUP_DIR/boot$b-before-$mode.img to boot$b."
+		fi
+	done
+}
+
 # stock_for SLOT: when a stock copy on the ESP holds the same Android as
 # $TMP/new$SLOT.img, the plain image uninstall made, use the signed copy.
 stock_for() {
@@ -258,19 +290,24 @@ if [ "$mode" = install ]; then
         ui_print "Visor updated on existing ESP; other files preserved."
     fi
     esp_keep_stock
+    esp_keep_receipt
 fi
 
 # Both slots, so the UEFI stays after a slot switch.
 done_any=0
+written=
 for slot in _a _b; do
 	dev=/dev/block/by-name/boot$slot
 	[ -e "$dev" ] || continue
 	[ -f $TMP/new$slot.img ] || continue
 	new=$(wc -c < $TMP/new$slot.img)
 
-	dd if=$TMP/new$slot.img of="$dev" bs=1M conv=fsync 2>/dev/null || abort "cannot write boot$slot"
+	written="$written $slot"
+	dd if=$TMP/new$slot.img of="$dev" bs=1M conv=fsync 2>/dev/null ||
+		{ boot_back "$written"; abort "cannot write boot$slot"; }
 	[ "$(head -c "$new" "$dev" | md5sum | cut -d' ' -f1)" = \
-	  "$(md5sum < $TMP/new$slot.img | cut -d' ' -f1)" ] || abort "boot$slot: verify failed"
+	  "$(md5sum < $TMP/new$slot.img | cut -d' ' -f1)" ] ||
+		{ boot_back "$written"; abort "boot$slot: verify failed"; }
 	ui_print "boot$slot: done"
 	done_any=1
 done
