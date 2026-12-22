@@ -180,8 +180,38 @@ static void read_receipt(const char *path, struct receipt *r) {
     memcpy(expected.entries+e*128,esp,128); seal_gpt(&expected);
     require(!memcmp(&expected,a,sizeof(expected)),"Receipt changes unrelated GPT data");
 }
+static int slot_partner(const struct gpt *g, unsigned i) {
+    const unsigned char *e=g->entries+i*128; size_t n=0;
+    while(n<36 && (e[56+2*n] || e[57+2*n])) n++;
+    if(n<3 || e[56+2*(n-2)]!='_' || e[57+2*(n-2)] || e[57+2*(n-1)]) return -1;
+    unsigned char last=e[56+2*(n-1)], name[72];
+    if(last!='a' && last!='b') return -1;
+    memcpy(name,e+56,72); name[2*(n-1)]=last=='a'?'b':'a';
+    for(unsigned j=0;j<g->count;j++)
+        if(!empty(g->entries+j*128) && !memcmp(g->entries+j*128+56,name,72)) return (int)j;
+    return -1;
+}
+/*
+ * A slot switch rewrites the _a/_b entries: the A/B flags (attribute bits
+ * 48-63) change and the two type GUIDs of a pair may trade places. Take that
+ * state, and nothing else, from the live table, so a receipt from before a
+ * ROM update still matches and reclaiming keeps the slot that is active now.
+ */
+static void follow_slots(struct gpt *want, const struct gpt *now) {
+    if(want->count!=now->count) return;
+    const struct gpt saved=*want;
+    for(unsigned i=0;i<now->count;i++) {
+        int j=slot_partner(&saved,i); if(j<0) continue;
+        const unsigned char *a=saved.entries+i*128, *b=saved.entries+j*128;
+        const unsigned char *x=now->entries+i*128, *y=now->entries+j*128;
+        if(!(!memcmp(x,a,16) && !memcmp(y,b,16)) && !(!memcmp(x,b,16) && !memcmp(y,a,16))) continue;
+        memcpy(want->entries+i*128,x,16); memcpy(want->entries+i*128+54,x+54,2);
+    }
+    seal_gpt(want);
+}
 /* Returns 1 if reclaimed already; no filesystem writes, including on retry. */
-static int reclaim_state(const struct gpt *current, const struct receipt *r) {
+static int reclaim_state(const struct gpt *current, struct receipt *r) {
+    follow_slots(&r->before,current); follow_slots(&r->installed,current);
     if(!memcmp(current,&r->before,sizeof(*current))) return 1;
     require(!memcmp(current,&r->installed,sizeof(*current)),"GPT differs from receipt; refusing reclamation");
     return 0;

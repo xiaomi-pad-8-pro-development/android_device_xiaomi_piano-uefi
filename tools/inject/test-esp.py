@@ -234,7 +234,7 @@ int main(int argc,char **argv) {
     int fd=open(argv[1],O_RDONLY); struct gpt b,a;
     load_gpt(fd,&b,1); close(fd);
     fd=open(argv[2],O_RDONLY); load_gpt(fd,&a,1); close(fd);
-    save_receipt(argv[3],&b,&a,262128,512);
+    save_receipt(argv[3],&b,&a,strcmp(argv[4],"small")?262128:261632,512);
     if(!strcmp(argv[4],"write")) {
         struct receipt r; read_receipt(argv[3],&r);
         fd=open(argv[2],O_RDWR); require(write_gpt(fd,&r.before),"test write failed");
@@ -282,6 +282,49 @@ int main(int argc,char **argv) {
         r = self.plan(self.before)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertTrue(r.stdout.startswith('grow-pending '))
+
+    SLOTS = [(3, b'P'*16, 261638, 261700, 'vm_a'), (4, b'Q'*16, 261701, 261800, 'vm_b')]
+
+    def slot_disk(self, slots, flags, path=None, base=None):
+        path = path or self.after
+        fixture(path, (base or self.installed) + slots, 262144)
+        with path.open('r+b') as f:
+            for pos in (8192, (262144 - 3) * 4096):
+                f.seek(pos); table = bytearray(f.read(8192))
+                for index, at, value in flags:
+                    table[(index - 1) * 128 + at] = value
+                f.seek(pos); f.write(table)
+            for pos in (4096, (262144 - 1) * 4096):
+                f.seek(pos); h = bytearray(f.read(92))
+                struct.pack_into('<I', h, 88, zlib.crc32(table))
+                struct.pack_into('<I', h, 16, 0)
+                struct.pack_into('<I', h, 16, zlib.crc32(h))
+                f.seek(pos); f.write(h)
+
+    def slot_receipt(self):
+        self.original = [(1, b'X'*16, 6, 261637, 'userdata')]
+        self.slot_disk(self.SLOTS, [], self.before, self.original)
+        self.slot_disk(self.SLOTS, [])
+        # The helper's original size is 262128 blocks; this disk has fewer.
+        self.receipt_for('small')
+
+    SWAPPED = [(3, b'Q'*16, 261638, 261700, 'vm_a'), (4, b'P'*16, 261701, 261800, 'vm_b')]
+
+    def test_slot_switch_keeps_receipt_valid(self):
+        self.slot_receipt()
+        for base, state in ((self.installed, 'reclaim-needed '), (self.original, 'grow-pending ')):
+            for slots in (self.SLOTS, self.SWAPPED):
+                self.slot_disk(slots, [(3, 54, 0x7f), (4, 55, 0x04)], base=base)
+                # GUIDs in the fixture follow the entry number, as on disk.
+                r = self.plan()
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertTrue(r.stdout.startswith(state), r.stdout)
+
+    def test_other_changes_to_slot_entries_refused(self):
+        self.slot_receipt()
+        for change in ((3, 48, 1), (3, 0, 0x55), (3, 16, 0x55), (3, 40, 0), (1, 54, 1), (2, 54, 1)):
+            self.slot_disk(self.SLOTS, [change])
+            self.assertNotEqual(self.plan().returncode, 0, change)
 
     def test_missing_receipt_refused(self):
         self.assertNotEqual(self.plan().returncode, 0)

@@ -34,9 +34,26 @@ reclaim_restore() {
 }
 
 reclaim_prepare() {
-    [ -f "$RECEIPT" ] || abort "No fresh-install ownership receipt. Existing/legacy ESPs cannot be reclaimed automatically."
-    cp "$RECEIPT" "$TMP/reclaim.receipt" || abort "Cannot stage receipt in recovery RAM"
+    from_esp=0
+    if [ -f "$RECEIPT" ]; then
+        cp "$RECEIPT" "$TMP/reclaim.receipt" || abort "Cannot stage receipt in recovery RAM"
+    elif esp_open ro && [ -f "$ESP_MOUNT/$ESP_RECEIPT" ]; then
+        # A data wipe took the first copy.
+        cp "$ESP_MOUNT/$ESP_RECEIPT" "$TMP/reclaim.receipt" || abort "Cannot stage receipt in recovery RAM"
+        from_esp=1
+    else
+        abort "No fresh-install ownership receipt. Existing/legacy ESPs cannot be reclaimed automatically."
+    fi
+    esp_close
+    ESP_MOUNT=
+    chmod 600 "$TMP/reclaim.receipt" || abort "Cannot protect the staged receipt"
     "$TMP/piano-esp" reclaim-plan /dev/block/sda "$TMP/reclaim.receipt" > "$TMP/reclaim-plan" 2> "$TMP/log" || abort "$(cat "$TMP/log")"
+    if [ "$from_esp" = 1 ]; then
+        # The second run needs it after the ESP is gone.
+        mkdir -p "${RECEIPT%/*}" && chmod 700 "${RECEIPT%/*}" &&
+            cp "$TMP/reclaim.receipt" "$RECEIPT" && chmod 600 "$RECEIPT" ||
+            abort "Cannot save the receipt for the second run"
+    fi
     read reclaim_state reclaim_index reclaim_bytes < "$TMP/reclaim-plan"
     FSCK=$(command -v fsck.f2fs) || abort "Recovery lacks fsck.f2fs"
     RESIZE=$(command -v resize.f2fs) || abort "Recovery lacks resize.f2fs"
