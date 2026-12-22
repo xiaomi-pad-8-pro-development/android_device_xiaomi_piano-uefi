@@ -61,6 +61,9 @@ done_() {
 [ -d "$mnt/EFI/visor" ] || { done_; die "Visor is not on the ESP"; }
 f=$mnt/EFI/visor/oneshot
 
+# A full ESP must not replace boot.conf with half of it.
+names_full() { rm -f "$conf.new"; done_; die "cannot write boot.conf: is the ESP full?"; }
+
 # Rewrite boot.conf without hide=TITLE / rename=TITLE => ... lines, then
 # add $3 (a new line) if given. Titles are compared as plain text.
 names_edit() {	# key title [new line]
@@ -73,9 +76,9 @@ names_edit() {	# key title [new line]
 			[ "$1" = hide ] && [ "${line#hide=}" != "$line" ] && continue
 			[ "$1" = rename ] && [ "${line#rename=}" != "$line" ] && continue ;;
 		esac
-		printf '%s\n' "$line" >> "$conf.new"
+		printf '%s\n' "$line" >> "$conf.new" || names_full
 	done < "$conf"
-	[ -z "${3:-}" ] || printf '%s\n' "$3" >> "$conf.new"
+	[ -z "${3:-}" ] || printf '%s\n' "$3" >> "$conf.new" || names_full
 	mv "$conf.new" "$conf" || { rm -f "$conf.new"; done_; die "cannot replace boot.conf"; }
 }
 
